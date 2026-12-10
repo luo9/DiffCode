@@ -15,7 +15,14 @@ swift build 2>&1 | grep -E "error:" && exit 1
 
 if [ "${1:-}" != "--no-tests" ]; then
     echo "==> tests"
-    GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME="$(mktemp -d)" swift test 2>&1 | grep -E "error: -\[|Executed [0-9]+ tests, with" | sort -u | tail -5
+    # The last summary is the whole run's; the per-suite ones before it would hide a failure elsewhere.
+    TESTLOG="$(mktemp)"
+    GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME="$(mktemp -d)" swift test > "$TESTLOG" 2>&1
+    status=$?
+    grep -E "error: -\[" "$TESTLOG" | sort -u
+    grep -E "Executed [0-9]+ tests, with" "$TESTLOG" | tail -1
+    rm -f "$TESTLOG"
+    [ "$status" = 0 ] || { echo "==> tests failed"; exit 1; }
 fi
 
 WORK="$(mktemp -d)"
@@ -35,9 +42,10 @@ done
 
 failures=0
 # check <name> <actions> <expected text in the state line>
+# DIF_DELAY: the first launch after a build settles slowly, and a click 1.2 s in sometimes missed the dropdown.
 check() {
     local log="$WORK/$1.log"
-    DIF_SIZE=1100x700 DIF_ACTIONS="$2;selection" DIF_SNAPSHOT="$WORK/$1.png" .build/debug/Dif "$WORK/app" "$WORK/lib" > "$log" 2>&1
+    DIF_DELAY=2 DIF_SIZE=1100x700 DIF_ACTIONS="$2;selection" DIF_SNAPSHOT="$WORK/$1.png" .build/debug/Dif "$WORK/app" "$WORK/lib" > "$log" 2>&1
     if grep -q -- "$3" "$log"; then
         echo "ok    $1"
     else

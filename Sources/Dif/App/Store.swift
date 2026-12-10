@@ -247,7 +247,7 @@ final class AppStore {
     func visibilityChanged() {
         let visible = isWindowVisible
         // The memory readout: live while DiffCode is in front, one last reading when it goes to the back.
-        if visible, NSApp.isActive {
+        if visible, NSApp.isActive, sidebarVisible { // Slim UI: the readout is in the sidebar's footer, not shown
             if memoryTimer == nil {
                 updateMemoryReadout()
                 let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in

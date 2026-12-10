@@ -9,8 +9,7 @@ struct ProjectTitleBar: View {
         // as far as it fits, and its icon whatever happens.
         GeometryReader { row in
             HStack(spacing: 8) {
-                ProjectButton()
-                    .frame(maxWidth: max(UI.s(80), row.size.width * 0.6), alignment: .leading)
+                WidthCap(most: max(UI.s(80), row.size.width * 0.6)) { ProjectButton() }
                     .layoutPriority(1)
                 if let project = store.currentProject, store.groupInView == nil, !project.needsAccess, !store.gitMissing {
                     BranchButton(project: project)
@@ -149,5 +148,19 @@ private struct BranchButton: View {
                 .onChange(of: proxy.frame(in: .global)) { _, value in SlimUI.anchors[ObjectIdentifier(store), default: .init()].branch = value }
                 .onDisappear { SlimUI.anchors[ObjectIdentifier(store)]?.branch = nil }
         })
+    }
+}
+
+/// Its content as wide as it wants up to `most`, and no wider: unlike `.frame(maxWidth:)`, which grows to its limit.
+private struct WidthCap: Layout {
+    var most: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = min(proposal.width ?? most, most)
+        return subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: proposal.height)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
