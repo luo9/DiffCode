@@ -51,9 +51,12 @@ enum SlimUI {
     /// Centres the traffic lights in a title bar `height` tall. AppKit lays them out afresh when the window is resized
     /// or leaves full screen, so this is done again then. In full screen they are AppKit's.
     static func centerTrafficLights(in window: NSWindow, height: CGFloat) {
+        // AppKit's own views, by their names: a macOS that lays the title bar out otherwise is left alone, its lights
+        // where AppKit puts them, rather than having some other view moved.
         guard !window.styleMask.contains(.fullScreen),
               let close = window.standardWindowButton(.closeButton),
-              let container = close.superview?.superview, let frame = container.superview else { return }
+              let container = close.superview?.superview, let frame = container.superview,
+              String(describing: type(of: container)).contains("TitlebarContainer") else { return }
         container.frame = NSRect(x: 0, y: frame.bounds.height - height, width: frame.bounds.width, height: height)
         let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
         for (index, type) in buttons.enumerated() {

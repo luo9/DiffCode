@@ -116,6 +116,8 @@ final class AppStore {
     @ObservationIgnored private weak var responderBeforePopup: NSResponder?
     /// What showed before one part was shown alone (⇧⌘F12, ⌥-click on a switch), to put back.
     @ObservationIgnored var panelsBeforeMaximize: Set<WindowLayout.Region>?
+    /// Slim UI: `commands` as built for these shortcuts.
+    @ObservationIgnored var commandsCache: (shortcuts: [String: String], commands: [AppCommand])?
 
     init(single: SingleRepository? = nil) {
         self.single = single

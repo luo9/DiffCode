@@ -15,8 +15,11 @@ struct SidebarView: View {
     @State private var ignoringDrag = false
     /// Where the list's content is scrolled to, and its scroll view: read during a drag, without drawing again.
     @State private var listScroll = ListScroll()
-    /// Slim UI: shown as the project dropdown, not as a column.
+    /// Slim UI: shown as the project dropdown, not as a column, at most this tall.
     var dropdown = false
+    var dropdownMaxHeight: CGFloat = .infinity // Slim UI
+    /// Slim UI: the project the dropdown's arrow keys are on, which Return picks.
+    @State private var highlighted: UUID?
 
     var body: some View {
         if dropdown { dropdownBody } else { columnBody } // Slim UI
@@ -116,6 +119,7 @@ struct SidebarView: View {
         let searching = !query.isEmpty
         let found = query.isEmpty ? [] : store.projectMatches(query)
         let lines = query.isEmpty ? all : store.projectLines(matching: found)
+        let lit = dropdown ? dropdownHighlight : nil // Slim UI
         // Room for the arrows only when something can be folded, so a plain list looks as it always did.
         let nested = all.contains { line in
             if case .project(let row) = line { return row.hasChildren || row.depth > 0 }
@@ -159,7 +163,7 @@ struct SidebarView: View {
                                 let group = row.parent == nil ? ProjectTree.group(of: paths[row.index], in: store.projectGroups) : nil
                                 // While searching nothing folds, so there are no arrows; a project shown only because one
                                 // found is inside it is dimmed.
-                                ProjectRow(project: project, isSelected: project.id == store.selectedProjectID && store.groupInView == nil,
+                                ProjectRow(project: project, isSelected: lit.map { project.id == $0 } ?? (project.id == store.selectedProjectID && store.groupInView == nil), // Slim UI
                                            depth: row.depth, hasChildren: query.isEmpty && row.hasChildren, nested: nested,
                                            parent: row.parent.map { store.projects[$0] },
                                            groupFolder: group.map { store.projectGroups[$0] },
@@ -206,6 +210,7 @@ struct SidebarView: View {
                 guard let id = store.selectedProjectID else { return }
                 DispatchQueue.main.async { proxy.scrollTo(id.uuidString) }
             }
+            .onChange(of: highlighted) { _, id in if let id { proxy.scrollTo(id.uuidString) } } // Slim UI
         }
     }
 
@@ -340,6 +345,7 @@ struct SidebarView: View {
 
     /// Up or Down in the search field: the project found above or below the selected one.
     private func step(_ delta: Int) {
+        if dropdown { return stepHighlight(delta) } // Slim UI
         let found = foundProjects
         guard !found.isEmpty else { return }
         let next: Int
@@ -353,11 +359,11 @@ struct SidebarView: View {
 
     /// Return in the search field: the selected project if the search found it, else the first one found.
     private func pick() {
+        if dropdown { return pickHighlighted() } // Slim UI
         let found = foundProjects
-        guard let first = found.first else { return store.closeProjectSwitcher() } // Slim UI
+        guard let first = found.first else { return }
         store.select(found.first { $0.id == store.selectedProjectID } ?? first)
         endSearch(refocus: true)
-        store.closeProjectSwitcher() // Slim UI
     }
 
     /// Closes the search field, and brings the selected project into sight in the whole list. `refocus`: the
@@ -1000,13 +1006,58 @@ extension SidebarView {
             .padding(.bottom, 6)
             projects
         }
+        .frame(height: min(dropdownMaxHeight, dropdownHeight))
     }
 
-    /// How tall the dropdown is with every row in view.
-    static func dropdownHeight(in store: AppStore) -> CGFloat {
+    /// How tall the dropdown is with every row it lists now in view: fewer while a search narrows them down.
+    private var dropdownHeight: CGFloat {
+        let query = searchQuery
+        let lines = query.isEmpty ? store.projectLines : store.projectLines(matching: store.projectMatches(query))
+        let parts = store.projectSections(lines)
+        // As the list does: nothing folds while searching.
+        let rows = parts.kept.count + (store.setAsideFolded && query.isEmpty ? 0 : parts.aside.count)
+        let divider = parts.aside.isEmpty ? 0 : Self.dividerHeight + Self.rowSpacing
+        return UI.s(26) + 14 + CGFloat(max(1, rows)) * (Self.rowHeight + Self.rowSpacing) + divider + Self.bottomPadding
+    }
+
+    /// The projects Up and Down go through: those found, or with nothing searched every project the dropdown lists.
+    private var navigableProjects: [Project] {
+        guard searchQuery.isEmpty else { return foundProjects }
         let parts = store.projectSections(store.projectLines)
-        let rows = parts.kept.count + (store.setAsideFolded ? 0 : parts.aside.count)
-        let divider = parts.aside.isEmpty ? 0 : dividerHeight + rowSpacing
-        return UI.s(26) + 14 + CGFloat(max(1, rows)) * (rowHeight + rowSpacing) + divider + bottomPadding
+        return (parts.kept + (store.setAsideFolded ? [] : parts.aside)).compactMap { line in
+            if case .project(let row) = line { return store.projects[row.index] }
+            return nil
+        }
+    }
+
+    /// The row the arrow keys are on, which Return picks: the one moved to while it is listed, else the first project
+    /// found; nil (the project on screen shows as picked) until an arrow is pressed or something is searched.
+    private var dropdownHighlight: UUID? {
+        let list = navigableProjects
+        if let highlighted, list.contains(where: { $0.id == highlighted }) { return highlighted }
+        return searchQuery.isEmpty ? nil : list.first?.id
+    }
+
+    /// Up or Down: the next project in the dropdown is highlighted. The window keeps its project until Return or a
+    /// click picks one, so going past several loads none of them.
+    private func stepHighlight(_ delta: Int) {
+        let list = navigableProjects
+        guard !list.isEmpty else { return }
+        let current = dropdownHighlight ?? store.selectedProjectID
+        let next: Int
+        if let at = list.firstIndex(where: { $0.id == current }) {
+            next = min(max(at + delta, 0), list.count - 1)
+        } else {
+            next = delta > 0 ? 0 : list.count - 1
+        }
+        highlighted = list[next].id
+    }
+
+    /// Return: the highlighted project, if any, and the dropdown closes.
+    private func pickHighlighted() {
+        if let id = dropdownHighlight, let project = store.projects.first(where: { $0.id == id }) {
+            store.select(project)
+        }
+        store.closeProjectSwitcher()
     }
 }

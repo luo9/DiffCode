@@ -130,7 +130,14 @@ enum KeyLabel {
 
 extension AppStore {
     /// Every command, with the user's own shortcuts (#74) in place of the defaults.
-    var commands: [AppCommand] { Keymap.apply(settings.shortcuts, to: defaultCommands) }
+    var commands: [AppCommand] {
+        // Slim UI: built once per set of shortcuts. Every tooltip and menu check asked for it, and building it was
+        // about 0.1 ms; nothing else in it changes while the app runs (the language takes a restart).
+        if let cached = commandsCache, cached.shortcuts == settings.shortcuts { return cached.commands }
+        let built = Keymap.apply(settings.shortcuts, to: defaultCommands)
+        commandsCache = (settings.shortcuts, built)
+        return built
+    }
 
     /// Shortcuts mirror Android Studio's default macOS keymap wherever an equivalent action exists.
     var defaultCommands: [AppCommand] { SlimUI.commands(upstreamCommands, store: self) } // Slim UI

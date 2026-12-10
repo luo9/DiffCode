@@ -34,4 +34,18 @@ final class SlimCommandsTests: XCTestCase {
         XCTAssertTrue(ids.contains("view.projects"))
         XCTAssertTrue(ids.contains("view.changes"))
     }
+
+    /// The commands are built once per set of shortcuts, and built again when the shortcuts change.
+    func testCommandsFollowTheShortcuts() {
+        let store = AppStore()
+        let saved = store.settings.shortcuts
+        defer { store.settings.shortcuts = saved }
+        store.settings.shortcuts["view.projects"] = nil
+        let before = store.shortcutLabel("view.projects")
+        XCTAssertFalse(before.isEmpty)
+        store.settings.shortcuts["view.projects"] = KeyLabel.describe(key: "j", modifiers: [.command, .option])
+        XCTAssertEqual(store.shortcutLabel("view.projects"), "⌥⌘J")
+        store.settings.shortcuts["view.projects"] = nil
+        XCTAssertEqual(store.shortcutLabel("view.projects"), before)
+    }
 }

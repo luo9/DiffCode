@@ -2,6 +2,8 @@ import SwiftUI
 
 /// Slim UI: the list column's part of the title bar, beside the traffic lights: the project and its branch.
 struct ProjectTitleBar: View {
+    /// Without the panel and the line under it: over a notice that fills the window, where there is no list.
+    var bare = false
     @Environment(AppStore.self) private var store
 
     var body: some View {
@@ -23,10 +25,10 @@ struct ProjectTitleBar: View {
         .padding(.trailing, 8)
         .frame(height: store.titlebarHeight)
         .background { WindowDragArea() }
-        .background(Color.difPanel)
+        .background(bare ? Color.clear : Color.difPanel)
         // The viewer's header ends in the same line below it, which so runs across the window.
-        .padding(.bottom, 1)
-        .overlay(alignment: .bottom) { Rectangle().fill(Color.difHairline).frame(height: 1) }
+        .padding(.bottom, bare ? 0 : 1)
+        .overlay(alignment: .bottom) { if !bare { Rectangle().fill(Color.difHairline).frame(height: 1) } }
     }
 }
 
@@ -39,7 +41,8 @@ private struct ProjectButton: View {
         let group = store.groupInView
         let project = store.currentProject
         let open = store.popup == .projects
-        let changed = store.projects.contains { $0.id != project?.id && !$0.changedFiles.isEmpty }
+        // The dot: how many other projects have changes, said in the tooltip, which a dot alone would not.
+        let changed = store.projects.filter { $0.id != project?.id && !$0.changedFiles.isEmpty }.count
         Button { store.toggleProjectSwitcher() } label: {
             HStack(spacing: 5) {
                 if let group {
@@ -54,7 +57,7 @@ private struct ProjectButton: View {
                         .truncationMode(.middle)
                 }
                 Image(systemName: "chevron.down").font(.ui(size: 8, weight: .bold)).foregroundStyle(Color.difText3)
-                if changed {
+                if changed > 0 {
                     Circle().fill(Color.difAccent).frame(width: 6, height: 6)
                 }
             }
@@ -68,7 +71,10 @@ private struct ProjectButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help([group ?? project?.url.displayPath, store.tip(L("Switch Project", "切换项目"), "view.projects")]
+        .help([group ?? project?.url.displayPath,
+               changed == 0 ? nil : changed == 1 ? L("Another project has changes", "另有 1 个项目有改动")
+                                                 : L("\(changed) other projects have changes", "另有 \(changed) 个项目有改动"),
+               store.tip(L("Switch Project", "切换项目"), "view.projects")]
             .compactMap { $0 }.joined(separator: "\n"))
         .background(GeometryReader { proxy in
             Color.clear
@@ -88,22 +94,24 @@ struct ProjectSwitcherLayer: View {
     var body: some View {
         GeometryReader { window in
             let top = store.titlebarHeight + 2
-            let most = max(0, window.size.height - top - 12)
+            let most = max(UI.s(80), window.size.height - top - 12)
             ZStack(alignment: .topLeading) {
                 Color.black.opacity(0.06)
                     .contentShape(Rectangle())
                     .onTapGesture { store.dismissPopup() }
-                dropdown
-                    .frame(width: UI.s(320), height: min(most, max(UI.s(160), SidebarView.dropdownHeight(in: store))))
+                dropdown(most: most)
+                    .frame(width: UI.s(320))
                     .popupPanel(cornerRadius: 12)
                     .offset(x: max(8, SlimUI.anchors[ObjectIdentifier(store)]?.project?.minX ?? 8), y: top)
             }
         }
     }
 
-    private var dropdown: SidebarView {
+    /// As tall as its rows, a search's included, up to `most`.
+    private func dropdown(most: CGFloat) -> SidebarView {
         var view = SidebarView()
         view.dropdown = true
+        view.dropdownMaxHeight = most
         return view
     }
 }

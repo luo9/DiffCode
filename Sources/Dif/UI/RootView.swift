@@ -95,6 +95,8 @@ struct RootView: View {
             } else if let project = store.currentProject {
                 if project.needsAccess {
                     AccessNeededView(project: project).placed(in: viewerRect)
+                    // Slim UI: the project button stays, there being no list, to go to another project.
+                    ProjectTitleBar(bare: true).placed(in: CGRect(x: 0, y: 0, width: min(bounds.width, UI.s(420)), height: store.titlebarHeight))
                 } else {
                     if let rect = layout.rect(.list) {
                         VStack(spacing: 0) {
