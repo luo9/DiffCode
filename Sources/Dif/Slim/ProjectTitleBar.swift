@@ -5,13 +5,19 @@ struct ProjectTitleBar: View {
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        HStack(spacing: 8) {
-            ProjectButton()
-                .layoutPriority(1)
-            if let project = store.currentProject, store.groupInView == nil, !project.needsAccess, !store.gitMissing {
-                BranchButton(project: project)
+        // A long name takes at most three fifths of the row, cut in the middle, so the branch always shows: its name
+        // as far as it fits, and its icon whatever happens.
+        GeometryReader { row in
+            HStack(spacing: 8) {
+                ProjectButton()
+                    .frame(maxWidth: max(UI.s(80), row.size.width * 0.6), alignment: .leading)
+                    .layoutPriority(1)
+                if let project = store.currentProject, store.groupInView == nil, !project.needsAccess, !store.gitMissing {
+                    BranchButton(project: project)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .frame(height: row.size.height)
         }
         // Clear of the traffic lights.
         .padding(.leading, store.isFullScreen ? 10 : 82)
@@ -27,8 +33,6 @@ struct ProjectTitleBar: View {
 
 /// The project on screen (or the group), which drops the projects down. A dot says another project has changes.
 private struct ProjectButton: View {
-    /// Where it is in the window, for the dropdown to open under it.
-    @MainActor static var frame: CGRect?
     @Environment(AppStore.self) private var store
     @State private var hovering = false
 
@@ -42,10 +46,13 @@ private struct ProjectButton: View {
                 if let group {
                     Image(systemName: "folder").font(.ui(size: 11, weight: .medium)).foregroundStyle(Color.difText2)
                     Text((group as NSString).lastPathComponent).font(.ui(size: 12.5, weight: .semibold))
+                        .truncationMode(.middle)
                 } else if let project {
                     ProjectAvatar(name: project.name, icon: project.icon, size: 18)
-                        .onAppear { project.lookForIcon() }
+                        // Each project picked, not only the first: the avatar stays on screen when the project changes.
+                        .task(id: project.id) { project.lookForIcon() }
                     Text(project.name).font(.ui(size: 12.5, weight: .semibold))
+                        .truncationMode(.middle)
                 }
                 Image(systemName: "chevron.down").font(.ui(size: 8, weight: .bold)).foregroundStyle(Color.difText3)
                 if changed {
@@ -62,11 +69,14 @@ private struct ProjectButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(store.tip(L("Switch Project", "切换项目"), "view.projects"))
+        .help([group ?? project?.url.displayPath, store.tip(L("Switch Project", "切换项目"), "view.projects")]
+            .compactMap { $0 }.joined(separator: "\n"))
         .background(GeometryReader { proxy in
             Color.clear
-                .onAppear { ProjectButton.frame = proxy.frame(in: .global) }
-                .onChange(of: proxy.frame(in: .global)) { _, frame in ProjectButton.frame = frame }
+                .onAppear { SlimUI.anchors[ObjectIdentifier(store), default: .init()].project = proxy.frame(in: .global) }
+                .onChange(of: proxy.frame(in: .global)) { _, frame in SlimUI.anchors[ObjectIdentifier(store), default: .init()].project = frame }
+                // With the list hidden the dropdown takes the window's top left corner, as its layer says.
+                .onDisappear { SlimUI.anchors[ObjectIdentifier(store)]?.project = nil }
         })
     }
 }
@@ -87,7 +97,7 @@ struct ProjectSwitcherLayer: View {
                 dropdown
                     .frame(width: UI.s(320), height: min(most, max(UI.s(160), SidebarView.dropdownHeight(in: store))))
                     .popupPanel(cornerRadius: 12)
-                    .offset(x: max(8, ProjectButton.frame?.minX ?? 8), y: top)
+                    .offset(x: max(8, SlimUI.anchors[ObjectIdentifier(store)]?.project?.minX ?? 8), y: top)
             }
         }
     }
@@ -104,16 +114,15 @@ private struct BranchButton: View {
     let project: Project
     @Environment(AppStore.self) private var store
     @State private var hovering = false
-    @State private var frame: CGRect = .zero
 
     var body: some View {
         let open = store.popup == .gitGraph && store.gitGraph.projectID == project.id
         let lit = hovering || open
         Button {
-            store.toggleGitGraph(for: project, anchor: CGPoint(x: frame.minX, y: store.titlebarHeight + 2))
+            store.toggleGitGraph(for: project, anchor: SlimUI.branchAnchor(in: store) ?? CGPoint(x: 0, y: store.titlebarHeight + 2))
         } label: {
             HStack(spacing: 3) {
-                Image(systemName: "arrow.triangle.branch").font(.ui(size: 10, weight: .semibold))
+                Image(systemName: "arrow.triangle.branch").font(.ui(size: 10, weight: .semibold)).fixedSize()
                 Text(project.branchLabel).font(.ui(size: 12)).lineLimit(1).truncationMode(.middle)
                 if project.activity != nil {
                     ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: UI.s(10), height: UI.s(10))
@@ -133,11 +142,12 @@ private struct BranchButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help(store.tip(L("Branches and commit graph", "分支与提交树"), "git.graph"))
+        .help(project.branchLabel + "\n" + store.tip(L("Branches and commit graph", "分支与提交树"), "git.graph"))
         .background(GeometryReader { proxy in
             Color.clear
-                .onAppear { frame = proxy.frame(in: .global) }
-                .onChange(of: proxy.frame(in: .global)) { _, value in frame = value }
+                .onAppear { SlimUI.anchors[ObjectIdentifier(store), default: .init()].branch = proxy.frame(in: .global) }
+                .onChange(of: proxy.frame(in: .global)) { _, value in SlimUI.anchors[ObjectIdentifier(store), default: .init()].branch = value }
+                .onDisappear { SlimUI.anchors[ObjectIdentifier(store)]?.branch = nil }
         })
     }
 }

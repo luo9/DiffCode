@@ -23,6 +23,7 @@ enum SlimUI {
         centerTrafficLights(in: window, height: store.titlebarHeight)
         let names: [Notification.Name] = [NSWindow.didResizeNotification, NSWindow.didBecomeKeyNotification,
                                           NSWindow.didExitFullScreenNotification, NSWindow.didEndLiveResizeNotification]
+        // Kept for the window's life: the main window is closed and shown again, the same window.
         for name in names {
             NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak window, weak store] _ in
                 MainActor.assumeIsolated {
@@ -31,6 +32,20 @@ enum SlimUI {
                 }
             }
         }
+    }
+
+    /// Where the project and branch buttons are in each window (by its store), for what drops down under them. Per
+    /// window: a folder window can be in full screen, its buttons elsewhere than the main window's.
+    struct Anchors {
+        var project: CGRect?
+        var branch: CGRect?
+    }
+
+    static var anchors: [ObjectIdentifier: Anchors] = [:]
+
+    /// Under the branch button, where a click on it opens the branches and commit graph; nil while it is not shown.
+    static func branchAnchor(in store: AppStore) -> CGPoint? {
+        anchors[ObjectIdentifier(store)]?.branch.map { CGPoint(x: $0.minX, y: store.titlebarHeight + 2) }
     }
 
     /// Centres the traffic lights in a title bar `height` tall. AppKit lays them out afresh when the window is resized
@@ -54,9 +69,25 @@ enum SlimUI {
             // Upstream's own filter for editions without a terminal reaches only part of its list: view.terminal slips by.
             if droppedCommands.contains(command.id) || command.id.hasPrefix("view.layout.") { return nil }
             if command.group == .terminal || command.id == "view.terminal" { return nil }
-            guard command.id == "view.projects" else { return command }
-            return AppCommand(id: command.id, title: L("Switch Project…", "切换项目…"), symbol: "folder", group: command.group,
-                              key: command.key, modifiers: command.modifiers) { [weak store] in store?.toggleProjectSwitcher() }
+            switch command.id {
+            case "view.projects":
+                return AppCommand(id: command.id, title: L("Switch Project…", "切换项目…"), symbol: "folder", group: command.group,
+                                  key: command.key, modifiers: command.modifiers) { [weak store] in store?.toggleProjectSwitcher() }
+            case "git.graph":
+                // ⌥⌘B opens the graph under the branch button, as a click on it does, not in the window's corner.
+                return AppCommand(id: command.id, title: command.title, symbol: command.symbol, group: command.group,
+                                  key: command.key, modifiers: command.modifiers, separatorBefore: command.separatorBefore,
+                                  isEnabled: command.isEnabled) { [weak store] in
+                    guard let store else { return }
+                    if store.popup != .gitGraph, let project = store.currentProject, let anchor = branchAnchor(in: store) {
+                        store.toggleGitGraph(for: project, anchor: anchor)
+                    } else {
+                        command.action()
+                    }
+                }
+            default:
+                return command
+            }
         }
     }
 
