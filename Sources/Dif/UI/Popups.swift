@@ -9,6 +9,8 @@ struct PopupLayer: View {
         switch popup {
         case .gitGraph:
             GitGraphLayer()
+        case .projects:
+            ProjectSwitcherLayer() // Slim UI
         case .dialog:
             if let request = store.dialog {
                 ZStack {
@@ -34,7 +36,7 @@ struct PopupLayer: View {
                     case .outline: OutlineView().frame(width: UI.s(480))
                     case .keymap: KeymapView().frame(width: UI.s(720))
                     case .settings: SettingsView().frame(width: UI.s(660))
-                    case .gitGraph, .dialog: EmptyView()
+                    case .gitGraph, .projects, .dialog: EmptyView()
                     }
                 }
                 .popupPanel()
@@ -983,9 +985,6 @@ struct SettingsView: View {
                 .frame(width: UI.s(240), alignment: .trailing)
             }
             row(L("Color scheme", "配色方案")) { schemePicker(settings.scheme) }
-            row(L("Layout", "布局")) {
-                LayoutChoices()
-            }
             // Any command's keys, changed in the keymap (#74).
             row(L("Keymap", "快捷键")) {
                 HStack(spacing: 10) {

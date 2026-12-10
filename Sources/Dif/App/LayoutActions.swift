@@ -7,7 +7,7 @@ extension AppStore {
 
     /// The parts this window can show now: the list and the terminals need a project to show.
     var availableRegions: Set<Region> {
-        var regions: Set<Region> = [.sidebar, .viewer]
+        var regions: Set<Region> = [.viewer] // Slim UI: no sidebar
         if let project = currentProject, !gitMissing, !project.needsAccess {
             regions.insert(.list)
             if AppEnvironment.hasTerminal { regions.insert(.terminal) }
@@ -44,14 +44,14 @@ extension AppStore {
     /// The part's header is the leftmost thing in the title bar, so it leaves room for the traffic lights. The sidebar
     /// does that of its own.
     func isUnderTrafficLights(_ region: Region) -> Bool {
-        !isFullScreen && region != .sidebar && layoutShape.topLeft == region
+        !isFullScreen && region != .sidebar && region != .list && layoutShape.topLeft == region // Slim UI: the list has its title bar
     }
 
     /// The part's header carries the layout button: the viewer's, or with the viewer hidden, the top right one.
-    func hostsSwitches(_ region: Region) -> Bool { layoutShape.switchesHost == region }
+    func hostsSwitches(_ region: Region) -> Bool { false } // Slim UI: no layout button
 
     /// The part's top edge is the window's, so its header lies in the title bar's row.
-    func isAtTop(_ region: Region) -> Bool { layoutShape.atTop(region) }
+    func isAtTop(_ region: Region) -> Bool { region != .list && layoutShape.atTop(region) } // Slim UI
 
     // MARK: Switching
 

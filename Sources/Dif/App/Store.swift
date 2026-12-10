@@ -12,6 +12,8 @@ enum Popup: Equatable {
     case settings
     /// Branches and the commit graph, dropped down from the branch button.
     case gitGraph
+    /// Slim UI: the projects, dropped down from the project button.
+    case projects
     /// A question or notice (`AppStore.dialog`).
     case dialog
 }
@@ -1446,7 +1448,9 @@ final class AppStore {
                 self?.openInEditor(root: request.root, path: request.path, line: place.line, column: place.column)
             })
         }
-        menu.addItem(ClosureMenuItem(L("Select in File Tree", "在文件树中定位")) { [weak self] in self?.locateInTree() })
+        if sidebarVisible { // Slim UI: no file tree
+            menu.addItem(ClosureMenuItem(L("Select in File Tree", "在文件树中定位")) { [weak self] in self?.locateInTree() })
+        }
         if AppEnvironment.hasTerminal {
             menu.addItem(ClosureMenuItem(L("Insert Path into Terminal", "把路径插入终端")) { [weak self] in self?.insertReferenceInTerminal() })
         }

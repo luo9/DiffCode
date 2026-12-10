@@ -371,6 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.window = window
         let titlebar = window.frame.height - window.contentLayoutRect.height
         if titlebar > 20 { store.titlebarHeight = titlebar }
+        SlimUI.install(on: window, store: store) // Slim UI
         return window
     }
 

@@ -97,7 +97,8 @@ struct RootView: View {
                     AccessNeededView(project: project).placed(in: viewerRect)
                 } else {
                     if let rect = layout.rect(.list) {
-                        Group {
+                        VStack(spacing: 0) {
+                            ProjectTitleBar().zIndex(1) // Slim UI
                             if let folder = store.groupInView {
                                 GroupPanel(folder: folder)
                             } else {

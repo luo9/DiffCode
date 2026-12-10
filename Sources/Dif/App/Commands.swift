@@ -133,7 +133,9 @@ extension AppStore {
     var commands: [AppCommand] { Keymap.apply(settings.shortcuts, to: defaultCommands) }
 
     /// Shortcuts mirror Android Studio's default macOS keymap wherever an equivalent action exists.
-    var defaultCommands: [AppCommand] {
+    var defaultCommands: [AppCommand] { SlimUI.commands(upstreamCommands, store: self) } // Slim UI
+
+    var upstreamCommands: [AppCommand] {
         let viewer = self.viewer
         return [
             // File

@@ -57,7 +57,7 @@ enum AppEnvironment {
 
     /// The built-in terminal runs the user's shell with their privileges, which the App Store edition's sandbox
     /// would cripple (no tools, no files outside the granted folders); it is left out there.
-    static var hasTerminal: Bool { !isAppStore }
+    static var hasTerminal: Bool { false } // Slim UI: no terminal
 
     /// Opening a file in another editor runs that editor's command, which the sandbox does not allow.
     static var canOpenEditors: Bool { !isAppStore }

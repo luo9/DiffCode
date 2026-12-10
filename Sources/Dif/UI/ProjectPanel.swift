@@ -241,7 +241,7 @@ struct ChangesList: View {
     /// "Add to .gitignore" and "Add to .git/info/exclude" for the untracked files and folders the menu applies to.
     private func addIgnoreItems(_ row: ChangeRow, to menu: NSMenu) {
         let targets = store.ignoreTargets(for: row, in: project)
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty else { return SlimUI.addUntrackItem(row, in: project, store: store, to: menu) } // Slim UI
         store.addIgnoreItems(targets, in: project, to: menu)
         menu.addItem(.separator())
     }

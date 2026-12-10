@@ -15,8 +15,14 @@ struct SidebarView: View {
     @State private var ignoringDrag = false
     /// Where the list's content is scrolled to, and its scroll view: read during a drag, without drawing again.
     @State private var listScroll = ListScroll()
+    /// Slim UI: shown as the project dropdown, not as a column.
+    var dropdown = false
 
     var body: some View {
+        if dropdown { dropdownBody } else { columnBody } // Slim UI
+    }
+
+    private var columnBody: some View {
         GeometryReader { proxy in
             VStack(spacing: 0) {
                 // Clear space for the traffic lights; still draggable. The layout button comes here when the sidebar is
@@ -348,9 +354,10 @@ struct SidebarView: View {
     /// Return in the search field: the selected project if the search found it, else the first one found.
     private func pick() {
         let found = foundProjects
-        guard let first = found.first else { return }
+        guard let first = found.first else { return store.closeProjectSwitcher() } // Slim UI
         store.select(found.first { $0.id == store.selectedProjectID } ?? first)
         endSearch(refocus: true)
+        store.closeProjectSwitcher() // Slim UI
     }
 
     /// Closes the search field, and brings the selected project into sight in the whole list. `refocus`: the
@@ -686,11 +693,11 @@ private struct GroupRow: View {
             .fill(isSelected ? Color.difSelection : (hovering ? Color.difHover : Color.clear)))
         .contentShape(Rectangle())
         // A click shows the changes of all its repositories; the arrow folds them away in the list.
-        .onTapGesture { store.selectGroup(folder) }
+        .onTapGesture { store.selectGroup(folder); store.closeProjectSwitcher() } // Slim UI
         .onHover { hovering = $0 }
         .help(folder)
         .contextMenu {
-            Button(L("Show Changes of All Repositories", "查看所有仓库的改动")) { store.selectGroup(folder) }
+            Button(L("Show Changes of All Repositories", "查看所有仓库的改动")) { store.selectGroup(folder); store.closeProjectSwitcher() } // Slim UI
             Button(collapsed ? L("Expand", "展开") : L("Collapse", "折叠")) { store.toggleCollapsed(group: folder) }
             Button(L("Reveal in Finder", "在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)]) }
             Button(L("Copy Path", "复制路径")) {
@@ -807,7 +814,7 @@ private struct ProjectRow: View {
                 .fill(isSelected ? Color.difSelection : (hovering ? Color.difHover : Color.clear))
         )
         .contentShape(Rectangle())
-        .onTapGesture { store.select(project) }
+        .onTapGesture { store.select(project); store.closeProjectSwitcher() } // Slim UI
         .onHover { hovering = $0 }
         .help(collapsed && changes > project.changedFiles.count
               ? project.url.displayPath + "\n" + L("\(changes - project.changedFiles.count) changes folded away under it",
@@ -967,5 +974,39 @@ struct WelcomeView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WindowDragArea())
+    }
+}
+
+// MARK: - Slim UI
+
+/// The project dropdown: the search field and the add button over the list. Here, not in Slim/, because it is made of
+/// this file's private parts.
+extension SidebarView {
+    fileprivate var dropdownBody: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                searchField.padding(.horizontal, -8).padding(.bottom, -6)
+                IconButton(symbol: "plus", help: L("Add Project (⌘N) · right-click for SSH", "添加项目 (⌘N) · 右键可通过 SSH 添加"), size: 12) {
+                    store.dismissPopup()
+                    store.presentAddProject()
+                }
+                .contextMenu {
+                    Button(L("Add Project…", "添加项目…")) { store.dismissPopup(); store.presentAddProject() }
+                    Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
+            projects
+        }
+    }
+
+    /// How tall the dropdown is with every row in view.
+    static func dropdownHeight(in store: AppStore) -> CGFloat {
+        let parts = store.projectSections(store.projectLines)
+        let rows = parts.kept.count + (store.setAsideFolded ? 0 : parts.aside.count)
+        let divider = parts.aside.isEmpty ? 0 : dividerHeight + rowSpacing
+        return UI.s(26) + 14 + CGFloat(max(1, rows)) * (rowHeight + rowSpacing) + divider + bottomPadding
     }
 }

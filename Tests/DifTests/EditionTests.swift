@@ -58,9 +58,9 @@ final class EditionTests: XCTestCase {
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: Git.executable))
     }
 
-    func testTheDirectDownloadHasTheTerminal() {
+    func testTheDirectDownloadHasNoTerminal() { // Slim UI
         XCTAssertFalse(AppEnvironment.isAppStore)
-        XCTAssertTrue(AppEnvironment.hasTerminal)
+        XCTAssertFalse(AppEnvironment.hasTerminal)
     }
 }
 
