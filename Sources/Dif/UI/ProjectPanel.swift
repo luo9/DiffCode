@@ -1076,6 +1076,7 @@ struct LogPanel: View {
                 .padding(.top, 6)
                 .padding(.trailing, 6)
             }
+            SlimUI.sectionLine(under: true) // Slim UI
             if let history = project.history {
                 // The Log lists one file's commits (or its lines'); ✕ goes back to the branch.
                 FilterChip(symbol: history.lines == nil ? "clock.arrow.circlepath" : "text.line.first.and.arrowtriangle.forward",
@@ -1151,9 +1152,10 @@ struct LogPanel: View {
                                                onDoubleClick: {
                                                    store.settings.logDetailsHeight = nil
                                                    store.settings.save()
-                                               })
+                                               }, color: SlimUI.sectionColor) // Slim UI
                         CommitDetail(project: project, focusToken: filesFocusToken, height: height)
                             .frame(height: height)
+                            .background(SlimUI.detailBackground) // Slim UI
                     }
                     }
                 }

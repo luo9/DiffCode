@@ -850,10 +850,11 @@ struct HorizontalResizeHandle: View {
     var onEnd: () -> Void = {}
     /// A double-click on the divider, where it puts the height back (nil: a double-click is two clicks).
     var onDoubleClick: (() -> Void)? = nil
+    var color = Color.difHairline // Slim UI
     @State private var startHeight: Double?
 
     var body: some View {
-        DividerGrip(axis: .rows, color: .difHairline, onDrag: { translation in
+        DividerGrip(axis: .rows, color: color, onDrag: { translation in
             guard let translation else {
                 startHeight = nil
                 onEnd()
