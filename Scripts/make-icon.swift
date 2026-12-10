@@ -48,8 +48,7 @@ let forWindows = CommandLine.arguments.count == 3 && CommandLine.arguments[1] ==
 
 /// Draws the icon on a 1024-unit canvas (origin bottom-left).
 ///
-/// One glyph on a dark tile: a short block on the left flows into a longer one on the right,
-/// the way a changed hunk is joined across the two sides of a diff.
+/// Slim UI: a hunk of a unified diff on a white tile.
 /// - Parameter small: below 64 px the glyph is drawn heavier so it survives the downscale.
 func draw(_ ctx: CGContext, small: Bool) {
     // Apple's icon grid: an 824 pt rounded square centred on a 1024 pt canvas.
@@ -76,51 +75,34 @@ func draw(_ ctx: CGContext, small: Bool) {
     ctx.clip()
     let background = CGGradient(colorsSpace: space, colors: [color(0xFFFFFF), color(0xE9ECF1)] as CFArray, locations: [0, 1])!
     ctx.drawLinearGradient(background, start: CGPoint(x: 0, y: body.maxY), end: CGPoint(x: 0, y: body.minY), options: [])
-    // A faint glow behind the glyph gives the dark surface some depth.
-    let glow = CGGradient(colorsSpace: space, colors: [color(0x4C8DFF, 0.10), color(0x4C8DFF, 0)] as CFArray, locations: [0, 1])!
-    ctx.drawRadialGradient(glow, startCenter: CGPoint(x: 512, y: 512), startRadius: 0,
-                           endCenter: CGPoint(x: 512, y: 512), endRadius: 440, options: [])
-
-    let barWidth: CGFloat = small ? 104 : 76
-    let leftX: CGFloat = small ? 250 : 268
-    let rightX = 1024 - leftX - barWidth
-    let leftY: ClosedRange<CGFloat> = small ? 520...748 : 532...744
-    let rightY: ClosedRange<CGFloat> = small ? 276...620 : 280...612
-
-    // One gradient runs through the whole glyph, blue to mint.
-    let ink = CGGradient(colorsSpace: space, colors: [color(0x2563EB), color(0x0FA57A)] as CFArray, locations: [0, 1])! // Slim UI: deeper on white
-    func fill(_ path: CGPath, alpha: CGFloat) {
-        ctx.saveGState()
-        ctx.addPath(path)
-        ctx.clip()
-        ctx.setAlpha(alpha)
-        ctx.drawLinearGradient(ink, start: CGPoint(x: leftX, y: 0), end: CGPoint(x: rightX + barWidth, y: 0),
-                               options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-        ctx.restoreGState()
+    // Slim UI: a hunk of code, a removed line (−, red) and an added one (+, green) between unchanged ones.
+    // Below 64 px, one unchanged line and heavier strokes, so it survives the downscale.
+    let red: UInt32 = 0xE5484D, green: UInt32 = 0x16A34A, grey: UInt32 = 0x1F2937
+    func rounded(_ r: CGRect, _ radius: CGFloat, _ fill: CGColor) {
+        ctx.addPath(CGPath(roundedRect: r, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        ctx.setFillColor(fill)
+        ctx.fillPath()
     }
-
-    // The band starts and ends under the bars' centre lines, so no seam shows at their round ends.
-    let a = leftX + barWidth / 2, b = rightX + barWidth / 2, mid = (b - a) * 0.5
-    let band = CGMutablePath()
-    band.move(to: CGPoint(x: a, y: leftY.upperBound))
-    band.addCurve(to: CGPoint(x: b, y: rightY.upperBound),
-                  control1: CGPoint(x: a + mid, y: leftY.upperBound), control2: CGPoint(x: b - mid, y: rightY.upperBound))
-    band.addLine(to: CGPoint(x: b, y: rightY.lowerBound))
-    band.addCurve(to: CGPoint(x: a, y: leftY.lowerBound),
-                  control1: CGPoint(x: b - mid, y: rightY.lowerBound), control2: CGPoint(x: a + mid, y: leftY.lowerBound))
-    band.closeSubpath()
-    fill(band, alpha: small ? 0.50 : 0.40)
-
-    func bar(_ x: CGFloat, _ y: ClosedRange<CGFloat>) -> CGPath {
-        CGPath(roundedRect: CGRect(x: x, y: y.lowerBound, width: barWidth, height: y.upperBound - y.lowerBound),
-               cornerWidth: barWidth / 2, cornerHeight: barWidth / 2, transform: nil)
+    let rows: [(CGFloat, UInt32?)] = small ? [(0.6, nil), (0.92, red), (0.92, green)]
+                                           : [(0.52, nil), (0.92, red), (0.8, green), (0.64, nil)]
+    let x: CGFloat = small ? 222 : 234, width: CGFloat = 1024 - 2 * x
+    let h: CGFloat = small ? 116 : 90, gap: CGFloat = small ? 160 : 134, sign: CGFloat = h
+    var y = 512 + CGFloat(rows.count - 1) * gap / 2 - h / 2
+    for (length, tint) in rows {
+        let text = CGRect(x: x + sign + 30, y: y + h * 0.2, width: (width - sign - 30) * length, height: h * 0.6)
+        if let tint {
+            rounded(CGRect(x: x - 34, y: y - 20, width: width + 68, height: h + 40), 30, color(tint, 0.14))
+            let size = h * 0.62, stroke: CGFloat = small ? 24 : 18, c = CGPoint(x: x + sign / 2, y: y + h / 2)
+            rounded(CGRect(x: c.x - size / 2, y: c.y - stroke / 2, width: size, height: stroke), stroke / 2, color(tint))
+            if tint == green {
+                rounded(CGRect(x: c.x - stroke / 2, y: c.y - size / 2, width: stroke, height: size), stroke / 2, color(tint))
+            }
+            rounded(text, text.height / 2, color(tint))
+        } else {
+            rounded(text, text.height / 2, color(grey, 0.22))
+        }
+        y -= gap
     }
-    fill(bar(leftX, leftY), alpha: 1)
-    fill(bar(rightX, rightY), alpha: 1)
-
-    // A soft highlight along the top edge.
-    let sheen = CGGradient(colorsSpace: space, colors: [color(0xFFFFFF, 0.6), color(0xFFFFFF, 0)] as CFArray, locations: [0, 1])!
-    ctx.drawLinearGradient(sheen, start: CGPoint(x: 0, y: body.maxY), end: CGPoint(x: 0, y: body.maxY - 300), options: [])
     ctx.restoreGState()
 
     ctx.addPath(CGPath(roundedRect: body.insetBy(dx: 1.5, dy: 1.5), cornerWidth: 184.5, cornerHeight: 184.5, transform: nil))
