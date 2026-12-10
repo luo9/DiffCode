@@ -88,7 +88,7 @@ func draw(_ ctx: CGContext, small: Bool) {
     let rightY: ClosedRange<CGFloat> = small ? 276...620 : 280...612
 
     // One gradient runs through the whole glyph, blue to mint.
-    let ink = CGGradient(colorsSpace: space, colors: [color(0x4C8DFF), color(0x36D6A2)] as CFArray, locations: [0, 1])!
+    let ink = CGGradient(colorsSpace: space, colors: [color(0x2563EB), color(0x0FA57A)] as CFArray, locations: [0, 1])! // Slim UI: deeper on white
     func fill(_ path: CGPath, alpha: CGFloat) {
         ctx.saveGState()
         ctx.addPath(path)
@@ -109,7 +109,7 @@ func draw(_ ctx: CGContext, small: Bool) {
     band.addCurve(to: CGPoint(x: a, y: leftY.lowerBound),
                   control1: CGPoint(x: b - mid, y: rightY.lowerBound), control2: CGPoint(x: a + mid, y: leftY.lowerBound))
     band.closeSubpath()
-    fill(band, alpha: small ? 0.40 : 0.28)
+    fill(band, alpha: small ? 0.50 : 0.40)
 
     func bar(_ x: CGFloat, _ y: ClosedRange<CGFloat>) -> CGPath {
         CGPath(roundedRect: CGRect(x: x, y: y.lowerBound, width: barWidth, height: y.upperBound - y.lowerBound),
