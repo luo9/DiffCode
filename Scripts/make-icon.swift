@@ -64,9 +64,9 @@ func draw(_ ctx: CGContext, small: Bool) {
         ctx.translateBy(x: -512, y: -512)
     } else {
         ctx.saveGState()
-        ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 24, color: color(0x000000, 0.32))
+        ctx.setShadow(offset: CGSize(width: 0, height: -10), blur: 24, color: color(0x000000, 0.22)) // Slim UI: white tile
         ctx.addPath(shape)
-        ctx.setFillColor(color(0x15161A))
+        ctx.setFillColor(color(0xF2F3F6))
         ctx.fillPath()
         ctx.restoreGState()
     }
@@ -74,10 +74,10 @@ func draw(_ ctx: CGContext, small: Bool) {
     ctx.saveGState()
     ctx.addPath(shape)
     ctx.clip()
-    let background = CGGradient(colorsSpace: space, colors: [color(0x2B2D35), color(0x111216)] as CFArray, locations: [0, 1])!
+    let background = CGGradient(colorsSpace: space, colors: [color(0xFFFFFF), color(0xE9ECF1)] as CFArray, locations: [0, 1])!
     ctx.drawLinearGradient(background, start: CGPoint(x: 0, y: body.maxY), end: CGPoint(x: 0, y: body.minY), options: [])
     // A faint glow behind the glyph gives the dark surface some depth.
-    let glow = CGGradient(colorsSpace: space, colors: [color(0x4C8DFF, 0.22), color(0x4C8DFF, 0)] as CFArray, locations: [0, 1])!
+    let glow = CGGradient(colorsSpace: space, colors: [color(0x4C8DFF, 0.10), color(0x4C8DFF, 0)] as CFArray, locations: [0, 1])!
     ctx.drawRadialGradient(glow, startCenter: CGPoint(x: 512, y: 512), startRadius: 0,
                            endCenter: CGPoint(x: 512, y: 512), endRadius: 440, options: [])
 
@@ -109,7 +109,7 @@ func draw(_ ctx: CGContext, small: Bool) {
     band.addCurve(to: CGPoint(x: a, y: leftY.lowerBound),
                   control1: CGPoint(x: b - mid, y: rightY.lowerBound), control2: CGPoint(x: a + mid, y: leftY.lowerBound))
     band.closeSubpath()
-    fill(band, alpha: small ? 0.46 : 0.36)
+    fill(band, alpha: small ? 0.40 : 0.28)
 
     func bar(_ x: CGFloat, _ y: ClosedRange<CGFloat>) -> CGPath {
         CGPath(roundedRect: CGRect(x: x, y: y.lowerBound, width: barWidth, height: y.upperBound - y.lowerBound),
@@ -119,12 +119,12 @@ func draw(_ ctx: CGContext, small: Bool) {
     fill(bar(rightX, rightY), alpha: 1)
 
     // A soft highlight along the top edge.
-    let sheen = CGGradient(colorsSpace: space, colors: [color(0xFFFFFF, 0.09), color(0xFFFFFF, 0)] as CFArray, locations: [0, 1])!
+    let sheen = CGGradient(colorsSpace: space, colors: [color(0xFFFFFF, 0.6), color(0xFFFFFF, 0)] as CFArray, locations: [0, 1])!
     ctx.drawLinearGradient(sheen, start: CGPoint(x: 0, y: body.maxY), end: CGPoint(x: 0, y: body.maxY - 300), options: [])
     ctx.restoreGState()
 
     ctx.addPath(CGPath(roundedRect: body.insetBy(dx: 1.5, dy: 1.5), cornerWidth: 184.5, cornerHeight: 184.5, transform: nil))
-    ctx.setStrokeColor(color(0xFFFFFF, 0.10))
+    ctx.setStrokeColor(color(0x000000, 0.08))
     ctx.setLineWidth(3)
     ctx.strokePath()
 }

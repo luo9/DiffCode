@@ -12,6 +12,7 @@ block-beta
 代码组织
 
 - 新逻辑都在 `Sources/Dif/Slim/`：`SlimUI.swift`（窗口、命令、停止跟踪菜单）、`ProjectTitleBar.swift`（项目按钮、分支按钮、项目下拉）。
+- 应用图标改为白色底板，改动在 `Scripts/make-icon.swift`（标了 `// Slim UI`），打包时生成。
 - `SlimStyle.swift`：Log 页的分区样式（搜索栏下方细线、提交列表与详情之间的深色分隔线、详情区较深背景）。
 - 上游文件只留接入点，每处都标了 `// Slim UI`，用 `git grep -n "Slim UI"` 能列全。
 - 例外是 `SidebarView.swift` 末尾的下拉视图，它要用该文件的私有成员，只能写在那里。
