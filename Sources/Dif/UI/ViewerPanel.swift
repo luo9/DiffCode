@@ -492,7 +492,7 @@ private struct ViewerEmptyState: View {
         let next = store.shortcutLabel("nav.nextDiff"), previous = store.shortcutLabel("nav.prevDiff")
         let hints: [(String, String)] = [
             (L("Search Everywhere", "随处搜索"), L("Double ⇧", "双击 ⇧")),
-            (L("Go to File", "查找文件"), store.shortcutLabel("nav.file")),
+            (L("Go to Changed File", "查找改动文件"), store.shortcutLabel("nav.file")), // Slim UI
             (L("Find in Files", "在文件中查找"), store.shortcutLabel("nav.findInPath")),
             (L("Recent Files", "最近的文件"), store.shortcutLabel("nav.recent")),
             (L("Next / Previous Difference", "下一处 / 上一处差异"), next.isEmpty || previous.isEmpty ? "" : "\(next) / \(previous)"),

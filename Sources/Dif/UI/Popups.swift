@@ -138,8 +138,8 @@ struct QuickOpenView: View {
 
     private func placeholder(_ scope: QuickOpenModel.Scope) -> String {
         switch scope {
-        case .all: return L("Search files and actions", "搜索文件和操作")
-        case .files: return L("Go to file — try abbreviations like \"mavm\"", "查找文件 — 支持缩写，例如 mavm")
+        case .all: return L("Search changed files and actions", "搜索改动文件和操作") // Slim UI
+        case .files: return L("Go to a changed file — try abbreviations like \"mavm\"", "查找改动文件 — 支持缩写，例如 mavm") // Slim UI
         case .actions: return L("Find an action", "查找操作")
         case .recent: return L("Recent files", "最近的文件")
         case .branches: return L("Compare the working tree with a branch, tag or commit", "将工作区与分支、标签或提交比较")

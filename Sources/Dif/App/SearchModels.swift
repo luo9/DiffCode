@@ -93,7 +93,7 @@ final class QuickOpenModel {
             updateStashes(query.trimmingCharacters(in: .whitespaces), in: project)
             return
         }
-        let changeKinds = Dictionary(uniqueKeysWithValues: (project?.changedFiles ?? []).map { ($0.path, $0.kind) })
+        let changeKinds = SlimUI.changeKinds(of: project) // Slim UI: the search is over the changed files only
 
         var actions: [Item] = []
         if scope == .actions || scope == .all {
@@ -120,24 +120,23 @@ final class QuickOpenModel {
             var list: [Item] = []
             for entry in store.recent {
                 guard let owner = store.project(entry.projectID), scope == .recent || owner.id == project.id else { continue }
-                if seen.insert(owner.id.uuidString + entry.path).inserted {
-                    let kind = owner.changedFiles.first { $0.path == entry.path }?.kind
+                if let kind = SlimUI.changeKinds(of: owner)[entry.path], seen.insert(owner.id.uuidString + entry.path).inserted { // Slim UI
                     list.append(.file(projectID: owner.id, path: entry.path, positions: [], kind: kind))
                 }
             }
-            for change in project.changedFiles where seen.insert(project.id.uuidString + change.path).inserted {
+            for change in SlimUI.changes(of: project) where seen.insert(project.id.uuidString + change.path).inserted {
                 list.append(.file(projectID: project.id, path: change.path, positions: [], kind: change.kind))
             }
-            items = Array(list.prefix(60))
+            items = Array(list.prefix(60)) // Slim UI: changed files only, recent first
             selected = min(selected, max(0, items.count - 1))
             if scope == .recent, items.count > 1 { selected = 1 } // ⌘E then ↩ flips to the previous file
             return
         }
 
         let projectID = project.id
-        isIndexing = project.cachedFiles == nil
+        isIndexing = false // Slim UI: nothing to index
         searchTask = Task { @MainActor [weak self] in
-            let files = await project.files()
+            let files = SlimUI.changes(of: project).map(\.path) // Slim UI
             if Task.isCancelled { return }
             let ranked = await Task.detached(priority: .userInitiated) {
                 Fuzzy.rank(query: text, in: files, limit: 80, isCancelled: { Task.isCancelled })
@@ -239,6 +238,7 @@ final class QuickOpenModel {
         case .file(let projectID, let path, _, _):
             guard let project = store.project(projectID) else { return }
             store.dismissPopup(restoreFocus: false)
+            SlimUI.showChangesList(of: project, in: store) // Slim UI
             store.openFile(in: project, path: path, line: line)
             store.viewer.focusCanvas()
         case .action(let command):

@@ -8,7 +8,8 @@ import AppKit
 @MainActor
 enum SlimUI {
     /// Command ids that belong to what is left out.
-    static let droppedCommands: Set<String> = ["view.files", "nav.locate", "view.ignoredFiles", "git.reviewHead"]
+    static let droppedCommands: Set<String> = ["view.files", "nav.locate", "view.ignoredFiles", "git.reviewHead",
+                                             "nav.findInPath"]
 
     /// Called once a window is made: no sidebar, one floor plan, and a title bar as tall as the headers.
     static func install(on window: NSWindow, store: AppStore) {
@@ -73,6 +74,9 @@ enum SlimUI {
             if droppedCommands.contains(command.id) || command.id.hasPrefix("view.layout.") { return nil }
             if command.group == .terminal || command.id == "view.terminal" { return nil }
             switch command.id {
+            case "nav.file":
+                return AppCommand(id: command.id, title: L("Go to Changed File…", "查找改动文件…"), symbol: command.symbol,
+                                  group: command.group, key: command.key, modifiers: command.modifiers, action: command.action)
             case "view.projects":
                 return AppCommand(id: command.id, title: L("Switch Project…", "切换项目…"), symbol: "folder", group: command.group,
                                   key: command.key, modifiers: command.modifiers) { [weak store] in store?.toggleProjectSwitcher() }
@@ -92,6 +96,22 @@ enum SlimUI {
                 return command
             }
         }
+    }
+
+    /// What the file search goes through, so that it opens diffs and never a plain file over them: the files changed,
+    /// or while comparing, those that differ.
+    static func changes(of project: Project) -> [FileChange] {
+        project.comparison != nil ? project.compareChanges : project.changedFiles
+    }
+
+    static func changeKinds(of project: Project?) -> [String: FileChange.Kind] {
+        Dictionary((project.map(changes) ?? []).map { ($0.path, $0.kind) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// A file picked in the search is shown in the Changes list too, also when the Log was up.
+    static func showChangesList(of project: Project, in store: AppStore) {
+        project.tab = .changes
+        store.listVisible = true
     }
 
     /// Settings' note under the AI command: it only writes commit messages here, the review (in a terminal) being left out.

@@ -36,6 +36,7 @@ for name in app lib; do
     mkdir -p "$repo"
     git -C "$repo" init -q
     printf 'one\ntwo\n' > "$repo/$name.txt"
+    printf 'same\n' > "$repo/clean.txt"
     git -C "$repo" add . && git -C "$repo" -c user.name=t -c user.email=t@t commit -qm init
     printf 'one\nTWO\n' > "$repo/$name.txt"
 done
@@ -73,6 +74,9 @@ check switch-keys   "key:ctrl+cmd+s"                        "popup=Optional(DifK
 # The arrows only move the highlight in the dropdown; Return picks.
 check arrow-stays   "key:ctrl+cmd+s;key:down;key:down"      "file=app.txt"
 check arrow-return  "key:ctrl+cmd+s;key:down;key:down;key:return" "file=lib.txt"
+# The search offers the changed files only, and from the Log goes back to the Changes list for the diff.
+check search-diff   "click:110,57;quick:app;quickpick:0" "tab=changes browsed=app.txt"
+check search-clean  "quick:clean;quickstate"           "items=\[\]"
 check settings      "key:cmd+,"                             "popup=Optional(DifKit.Popup.settings)"
 
 [ "$failures" = 0 ] && echo "==> all good" || { echo "==> $failures failed (screenshots were in $WORK)"; exit 1; }

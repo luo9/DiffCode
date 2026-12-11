@@ -49,3 +49,18 @@ final class SlimCommandsTests: XCTestCase {
         XCTAssertEqual(store.shortcutLabel("view.projects"), before)
     }
 }
+
+/// The file search goes through the changed files only, so what it opens is always a diff.
+@MainActor
+final class SlimSearchTests: XCTestCase {
+    func testOnlyChangedFilesAreSearched() {
+        let project = Project(url: FileManager.default.temporaryDirectory)
+        project.status.changes = [FileChange(path: "new.txt", oldPath: nil, kind: .untracked),
+                                  FileChange(path: "gone.txt", oldPath: nil, kind: .deleted)]
+        XCTAssertEqual(SlimUI.changes(of: project).map(\.path), ["new.txt", "gone.txt"])
+        project.status.changes = []
+        XCTAssertTrue(SlimUI.changeKinds(of: project).isEmpty)
+        project.compareChanges = [FileChange(path: "a.txt", oldPath: nil, kind: .modified)]
+        XCTAssertTrue(SlimUI.changes(of: project).isEmpty, "not comparing: the comparison's files are not offered")
+    }
+}
