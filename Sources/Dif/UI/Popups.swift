@@ -845,12 +845,15 @@ private struct KeymapRow: View {
 
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
-    /// Installed monospace families for the font pickers, read when Settings opens.
-    @State private var families: [String] = []
-    /// Editors found on this Mac for the editor picker, also read when Settings opens.
-    @State private var editors: [ExternalEditor] = []
+    /// Installed monospace families for the font pickers, cached across Settings openings and refreshed off the main thread.
+    @MainActor private static var cachedFamilies: [String] = []
+    @MainActor private static var cachedEditors: [ExternalEditor] = []
+    @MainActor private static var cachedAITools: [String] = []
+    @State private var families: [String] = SettingsView.cachedFamilies
+    /// Editors found on this Mac for the editor picker.
+    @State private var editors: [ExternalEditor] = SettingsView.cachedEditors
     /// AI tools found on the login shell's PATH, for the AI command picker (#35).
-    @State private var aiTools: [String] = []
+    @State private var aiTools: [String] = SettingsView.cachedAITools
     /// The `diffcode` command leads to this app (#27).
     @State private var commandInstalled = CommandLineTool.isInstalled
 
@@ -880,6 +883,9 @@ struct SettingsView: View {
     /// The group looked at last, shown again the next time Settings opens.
     @MainActor static var lastSection = Section.general
     @State private var section = SettingsView.lastSection
+    /// Pages created on first visit and kept alive afterwards so opening Settings only builds the active page,
+    /// while switching between visited pages never tears down AppKit controls.
+    @State private var visited: Set<Section> = [SettingsView.lastSection]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -895,6 +901,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Section.allCases, id: \.self) { item in
                         SettingsSectionRow(section: item, isSelected: item == section) {
+                            visited.insert(item)
                             section = item
                             Self.lastSection = item
                         }
@@ -902,28 +909,43 @@ struct SettingsView: View {
                 }
                 .padding(10)
                 .frame(width: UI.s(Self.sidebarWidth), alignment: .topLeading)
-                // A short window or a large interface font: the rows scroll rather than run off the bottom.
-                ViewThatFits(in: .vertical) {
+                ScrollView {
                     pages
-                    ScrollView { pages }
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                // No least height: in a short window the panel gets shorter and the rows scroll, rather than run off
+                // the bottom.
+                .frame(idealHeight: UI.s(460), maxHeight: UI.s(460))
                 .overlay(alignment: .leading) { Rectangle().fill(Color.difHairline).frame(width: 1) }
             }
             .background(alignment: .leading) { Color.difSidebar.opacity(0.6).frame(width: UI.s(Self.sidebarWidth)) }
         }
         .onAppear { store.settings.reloadLanguage() }
         .task {
-            // Fonts installed since the last time show too.
-            families = await Task.detached(priority: .userInitiated) { MonospaceFonts.installed() }.value
-        }
-        .task {
-            editors = await Task.detached(priority: .userInitiated) { EditorDetection.installed() }.value
-        }
-        .task {
-            guard AppEnvironment.canRunAI else { return }
-            aiTools = await Task.detached(priority: .userInitiated) {
-                AICommand.installed(searching: AppEnvironment.toolEnvironment(waitingUpTo: 5)["PATH"] ?? "")
+            let themeFolder = ThemeLibrary.shared.folder
+            let canRunAI = AppEnvironment.canRunAI
+            async let loadedFamilies = Task.detached(priority: .userInitiated) { MonospaceFonts.installed() }.value
+            async let loadedEditors = Task.detached(priority: .userInitiated) { EditorDetection.installed() }.value
+            async let loadedAITools = Task.detached(priority: .userInitiated) {
+                canRunAI ? AICommand.installed(searching: AppEnvironment.toolEnvironment(waitingUpTo: 5)["PATH"] ?? "") : []
             }.value
+            async let loadedThemes = Task.detached(priority: .userInitiated) {
+                ThemeLibrary.customThemes(in: themeFolder)
+            }.value
+            let (newFamilies, newEditors, newAITools, newThemes) = await (loadedFamilies, loadedEditors, loadedAITools, loadedThemes)
+            if newFamilies != families {
+                Self.cachedFamilies = newFamilies
+                families = newFamilies
+            }
+            if newEditors != editors {
+                Self.cachedEditors = newEditors
+                editors = newEditors
+            }
+            if newAITools != aiTools {
+                Self.cachedAITools = newAITools
+                aiTools = newAITools
+            }
+            ThemeLibrary.shared.applyCustomThemes(newThemes)
         }
         .onChange(of: store.settings.appearance) { _, _ in
             store.settings.save()
@@ -938,12 +960,21 @@ struct SettingsView: View {
     private static let sidebarWidth: CGFloat = 150
 
     /// The group picked, over the others laid out unseen: the panel keeps the height of the tallest, whichever shows.
+    /// Keep each page's identity stable across section switches so AppKit pickers are not torn down and rebuilt.
     private var pages: some View {
         ZStack(alignment: .topLeading) {
             ForEach(Section.allCases, id: \.self) { item in
-                if item == section { page(item) } else { page(item).hidden() }
+                if visited.contains(item) {
+                    let selected = item == section
+                    page(item)
+                        .opacity(selected ? 1 : 0)
+                        .allowsHitTesting(selected)
+                        .disabled(!selected)
+                        .accessibilityHidden(!selected)
+                }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
     @ViewBuilder private func page(_ section: Section) -> some View {
@@ -1082,6 +1113,16 @@ struct SettingsView: View {
         .padding(20)
     }
 
+    /// Under the author pictures' choice (#82): what each does, and what leaves the computer.
+    static func authorAvatarsNote(_ choice: Settings.AuthorAvatars) -> String {
+        switch choice {
+        case .off: return L("The Log and the Git graph show authors by name alone", "「历史」和 Git 树里只显示作者的名字")
+        case .letters: return L("A letter in a circle before each author's name", "作者名字前显示首字母圆形头像")
+        case .github: return L("For repositories on github.com, GitHub's picture of the commit email, no sign-in needed; others get initials",
+                               "托管在 github.com 的仓库按提交邮箱向 GitHub 取头像，不需要登录；其他仓库显示首字母")
+        }
+    }
+
     private var gitPage: some View {
         @Bindable var settings = store.settings
         return VStack(alignment: .leading, spacing: 16) {
@@ -1136,6 +1177,21 @@ struct SettingsView: View {
                 }
                 Text(L("Fetches all projects so ↓ shows what to pull; never asks for a password",
                        "定时获取各项目的远程分支，有待拉取的提交时显示 ↓，不会弹出密码框"))
+                    .font(.ui(size: 11.5))
+                    .foregroundStyle(Color.difText3)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .trailing, spacing: 6) {
+                row(L("Author pictures", "作者头像")) {
+                    Picker("", selection: Binding(get: { settings.authorAvatars }, set: { settings.authorAvatars = $0; settings.save() })) {
+                        ForEach(Settings.AuthorAvatars.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: UI.s(240), alignment: .trailing)
+                }
+                Text(Self.authorAvatarsNote(settings.authorAvatars))
                     .font(.ui(size: 11.5))
                     .foregroundStyle(Color.difText3)
                     .multilineTextAlignment(.trailing)
@@ -1247,7 +1303,6 @@ struct SettingsView: View {
         .pickerStyle(.menu)
         .labelsHidden()
         .frame(width: UI.s(240), alignment: .trailing)
-        .onAppear { library.refreshCustomThemes() }
     }
 
     /// The editors found here, the command in use when it is none of them, and a way to type a command.

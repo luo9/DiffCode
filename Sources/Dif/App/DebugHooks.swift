@@ -243,6 +243,23 @@ enum DebugHooks {
                 let targets = argument.isEmpty ? store.selectedChanges(in: project) : project.changes.filter { $0.path == argument }
                 store.delete(targets, in: project, confirm: parts[0] == "asktrash")
             }
+        case "treerename", "treedelete", "treemove":
+            // #81: "treerename:src/a.js" and "treedelete:src" ask as the tree's menu does; "treemove:src/a.js|lib/a.js"
+            // moves straight away, as a drop does. A path the listing has no file at is taken for a folder.
+            guard let project = store.currentProject else { break }
+            let halves = argument.split(separator: "|", maxSplits: 1).map(String.init)
+            let isDirectory = !(project.treeIndex?.paths.contains(halves[0]) ?? true)
+            switch parts[0] {
+            case "treerename": store.rename(halves[0], isDirectory: isDirectory, in: project)
+            case "treedelete": store.deleteFromTree(halves[0], isDirectory: isDirectory, in: project)
+            default: if halves.count == 2 { store.move(halves[0], isDirectory: isDirectory, to: halves[1], in: project) }
+            }
+        case "treestate":
+            if let project = store.currentProject {
+                let line = "tree: selected=\(project.treeSelectedID ?? "-") browsed=\(project.browsedPath ?? "-") expanded=\(project.treeExpanded.sorted()) "
+                    + "changes=\(project.changes.map { "\($0.kind.letter) \($0.oldPath.map { $0 + "→" } ?? "")\($0.path)" }) toast=\(store.toast ?? "-")\n"
+                FileHandle.standardError.write(Data(line.utf8))
+            }
         case "reverthunk":
             store.rollbackHunk(Int(argument) ?? 0)
         case "committick":
@@ -718,6 +735,19 @@ enum DebugHooks {
                     scrollView.scrollWheel(with: event)
                 }
             }
+        case "hitinfo":
+            // "hitinfo:x,y" in window points from the top-left: the views under that point, from the one a click would
+            // reach out to the content view, and whether each lets a press there move the window (a title bar row).
+            guard let window = store.window, let frame = window.contentView?.superview else { break }
+            let xy = argument.split(separator: ",").compactMap { Double($0) }
+            guard xy.count == 2, let height = window.contentView?.bounds.height else { break }
+            var view = frame.hitTest(frame.convert(NSPoint(x: xy[0], y: height - xy[1]), from: nil))
+            var chain: [String] = []
+            while let current = view {
+                chain.append("\(String(describing: type(of: current)).prefix(40)) move=\(current.mouseDownCanMoveWindow)")
+                view = current.superview
+            }
+            FileHandle.standardError.write(Data("hitinfo \(chain.joined(separator: " < "))\n".utf8))
         case "hovermove":
             // "hovermove:x,y" in window points from the top-left: a pointer move handed to the owners of the tracking
             // areas under it, the way AppKit hands a real one (SwiftUI's hover sits behind a tracking area).

@@ -1,6 +1,6 @@
 Slim UI（精简界面，仅 macOS）
 
-左栏看 Changes / Log，右栏看 diff，项目和分支在左栏顶部。去掉了侧边栏、文件树、终端、多布局和标题栏右侧按钮。
+左栏看 Changes / Log，右栏看 diff，项目和分支在左栏顶部。去掉了侧边栏、文件树、终端、多布局、顶部项目标签和标题栏右侧按钮。
 
 ```mermaid
 block-beta
@@ -17,7 +17,7 @@ block-beta
 - 上游文件只留接入点，每处都标了 `// Slim UI`，用 `git grep -n "Slim UI"` 能列全。
 - 例外是 `SidebarView.swift` 末尾的下拉视图，它要用该文件的私有成员，只能写在那里。下拉里 ↑↓ 只移动高亮、回车才切换项目，高度随搜索结果变化。
 - 几处上游文件里的接入点：`Commands.swift` 按快捷键缓存命令列表（提示文字和菜单校验每次都要用）；`Store.swift` 不跑侧边栏里的内存读数定时器；`RootView.swift` 在需要授权的项目上方也放项目按钮。
-- 被去掉的功能只是断开入口，代码保留：文件树、终端（`AppEnvironment.hasTerminal` 为 false）、多布局（固定 `compact`，侧边栏不在可显示区域里）。
+- 被去掉的功能只是断开入口，代码保留：文件树、终端（`AppEnvironment.hasTerminal` 为 false）、多布局（固定 `compact`，侧边栏不在可显示区域里）、顶部项目标签（`usesTabs` 为 false，设置里去掉「布局」和「项目显示在」两行）。
 - `ProxyRelay.swift`、`MermaidLayered.swift` 各有一处拆开的表达式，只是为了让本机 Swift 6.2.4 能编译。上游改到这两处时，用上游版本，编译不过再拆。
 
 | 去掉的 | 替代 |

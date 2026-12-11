@@ -40,6 +40,8 @@ final class AppStore {
     let shortcutRecorder = ShortcutRecorder()
     /// Where each project's branch sits in the sidebar, in window coordinates: ⌥⌘B opens the graph under it.
     @ObservationIgnored var branchLabelFrames: [UUID: CGRect] = [:]
+    /// With the projects as tabs (#64): what each tab goes back to when clicked, by its key.
+    @ObservationIgnored var tabPicks: [String: TopTab.Pick] = [:]
 
     var projects: [Project] = []
     /// The projects whose repositories inside are folded away in the sidebar, by path; and the groups folded away.
@@ -1176,7 +1178,7 @@ final class AppStore {
         follow(path, in: project)
     }
 
-    private func browse(_ path: String, in project: Project, line: Int?) {
+    func browse(_ path: String, in project: Project, line: Int?) {
         noteRecent(project, path)
         project.browsedPath = path
         viewer.setBaseStamp(project.status.headOID)

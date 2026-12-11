@@ -29,42 +29,69 @@ struct SidebarView: View {
         GeometryReader { proxy in
             VStack(spacing: 0) {
                 // Clear space for the traffic lights; still draggable. The layout button comes here when the sidebar is
-                // the top right part (#43).
-                WindowDragArea()
-                    .frame(height: store.titlebarHeight)
-                    .overlay(alignment: .trailing) {
-                        if store.hostsSwitches(.sidebar) {
-                            LayoutSwitches()
-                                .padding(.leading, store.isFullScreen ? 8 : 78)
-                                .padding(.trailing, 8)
+                // the top right part (#43). Below the projects' tabs (#64) only that button needs the row.
+                let tabs = store.usesTabs
+                if !tabs || store.hostsSwitches(.sidebar) {
+                    WindowDragArea()
+                        .frame(height: store.titlebarHeight)
+                        .overlay(alignment: .trailing) {
+                            if store.hostsSwitches(.sidebar) {
+                                LayoutSwitches()
+                                    .padding(.leading, store.isFullScreen || tabs ? 8 : 78)
+                                    .padding(.trailing, 8)
+                            }
                         }
-                    }
-
-                HStack {
-                    SectionLabel(text: L("Projects", "项目"))
-                    Spacer()
-                    HStack(spacing: 1) {
-                        IconButton(symbol: "magnifyingglass", help: L("Search Projects", "搜索项目"), isActive: search != nil, size: 11.5) {
-                            if search == nil { search = "" } else { endSearch(refocus: false) }
-                        }
-                        IconButton(symbol: "plus", help: L("Add Project (⌘N) · right-click for SSH", "添加项目 (⌘N) · 右键可通过 SSH 添加"), size: 12) {
-                            store.presentAddProject()
-                        }
-                        .contextMenu {
-                            Button(L("Add Project…", "添加项目…")) { store.presentAddProject() }
-                            Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
-                        }
-                    }
-                }
-                .padding(.leading, 16)
-                .padding(.trailing, 8)
-                .padding(.bottom, 4)
-
-                if search != nil {
-                    searchField
                 }
 
-                if let project = store.currentProject, !project.needsAccess, !store.gitMissing {
+                if !tabs {
+                    HStack {
+                        SectionLabel(text: L("Projects", "项目"))
+                        Spacer()
+                        HStack(spacing: 1) {
+                            IconButton(symbol: "magnifyingglass", help: L("Search Projects", "搜索项目"), isActive: search != nil, size: 11.5) {
+                                if search == nil { search = "" } else { endSearch(refocus: false) }
+                            }
+                            IconButton(symbol: "plus", help: L("Add Project (⌘N) · right-click for SSH", "添加项目 (⌘N) · 右键可通过 SSH 添加"), size: 12) {
+                                store.presentAddProject()
+                            }
+                            .contextMenu {
+                                Button(L("Add Project…", "添加项目…")) { store.presentAddProject() }
+                                Button(L("Add Repository over SSH…", "通过 SSH 添加仓库…")) { store.presentAddSSHProject() }
+                            }
+                        }
+                    }
+                    .padding(.leading, 16)
+                    .padding(.trailing, 8)
+                    .padding(.bottom, 4)
+
+                    if search != nil {
+                        searchField
+                    }
+                }
+
+                if tabs {
+                    // What is in the tab on screen, then the file tree.
+                    if let key = store.activeTab {
+                        GeometryReader { middle in
+                            let project = store.currentProject.flatMap { $0.needsAccess || store.gitMissing ? nil : $0 }
+                            let height = Self.tabProjectsHeight(count: store.tabLines(key).count, room: middle.size.height,
+                                                                tree: project != nil)
+                            VStack(spacing: 0) {
+                                projects(tab: key).frame(height: height).padding(.top, 6)
+                                if let project {
+                                    Rectangle().fill(Color.difHairline).frame(height: 1)
+                                    FileTreePanel(project: project)
+                                        .id(project.id)
+                                        .clipped()
+                                } else {
+                                    Spacer(minLength: 0)
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(minLength: 0)
+                    }
+                } else if let project = store.currentProject, !project.needsAccess, !store.gitMissing {
                     GeometryReader { middle in
                         // The projects take the room they need, up to about a third; once the divider has been
                         // dragged, exactly that much, blank space and all. The tree keeps at least its bar.
@@ -113,9 +140,13 @@ struct SidebarView: View {
         return (rows, parts.aside.isEmpty ? 0 : Self.dividerHeight + Self.rowSpacing)
     }
 
-    private var projects: some View {
-        let all = store.projectLines
-        let query = searchQuery
+    private var projects: some View { projects(tab: nil) }
+
+    /// The projects' list: all of them, or with the projects as tabs (#64) only those in the tab `tab` (its key), which
+    /// neither searches, nor shows the divider, nor drags.
+    private func projects(tab: String?) -> some View {
+        let all = tab.map(store.tabLines) ?? store.projectLines
+        let query = tab == nil ? searchQuery : ""
         let searching = !query.isEmpty
         let found = query.isEmpty ? [] : store.projectMatches(query)
         let lines = query.isEmpty ? all : store.projectLines(matching: found)
@@ -132,7 +163,7 @@ struct SidebarView: View {
         let lastSiblings = Set(siblings.compactMap(\.last))
         // Below the divider, the less used (#64); it shows once something is there, or while a drag could put it there.
         // While searching nothing folds, and nothing is dragged.
-        let parts = store.projectSections(lines)
+        let parts = tab == nil ? store.projectSections(lines) : (kept: lines, aside: [])
         let asideCount = parts.aside.filter(ProjectTree.isTopLevel).count
         let folded = store.setAsideFolded && !searching
         var entries = parts.kept.map { ListEntry.line(ProjectLineItem(line: $0, store: store), aside: false) }
@@ -192,7 +223,7 @@ struct SidebarView: View {
                 }
                 // A top-level row pulled along moves it: up or down among the others, and across the divider.
                 .simultaneousGesture(DragGesture(minimumDistance: 5, coordinateSpace: .named(Self.listSpace))
-                    .onChanged { value in dragChanged(value, entries: entries, layout: layout, searching: searching) }
+                    .onChanged { value in dragChanged(value, entries: entries, layout: layout, searching: searching || tab != nil) }
                     .onEnded { _ in dragEnded(layout: layout) })
                 .padding(.horizontal, 8)
                 .padding(.bottom, Self.bottomPadding)
@@ -372,6 +403,16 @@ struct SidebarView: View {
         search = nil
         revealToken += 1
         if refocus, store.listVisible { store.focusList() }
+    }
+
+    /// With the projects as tabs (#64): the tab's projects take the room they need, up to about a third of the column,
+    /// and scroll past that; the tree keeps at least its bar.
+    static func tabProjectsHeight(count: Int, room: CGFloat, tree: Bool) -> CGFloat {
+        let step = rowHeight + rowSpacing
+        let all = CGFloat(max(count, 1)) * step - rowSpacing + bottomPadding
+        let limit = max(step * 1.5, min(step * 6.5, room * 0.34))
+        let height = all <= limit ? all : ((limit / step - 0.5).rounded(.down) + 0.5) * step
+        return max(0, min(height, room - 7 - (tree ? treeMinimum : 0)))
     }
 
     static var rowHeight: CGFloat { UI.s(40) }
@@ -888,10 +929,15 @@ struct ProjectAvatar: View {
         }
     }
 
-    private var monogram: some View {
+    /// The two colours of a name's tile, the same at every launch.
+    static func colors(for name: String) -> (UInt32, UInt32) {
         // A stable hash: `hashValue` is reseeded on every launch, which would reshuffle the colours.
         let seed = name.utf8.reduce(5381) { ($0 &* 33) &+ Int($1) }
-        let pair = Self.gradients[abs(seed) % Self.gradients.count]
+        return gradients[abs(seed) % gradients.count]
+    }
+
+    private var monogram: some View {
+        let pair = Self.colors(for: name)
         return RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
             .fill(LinearGradient(colors: [Color(NSColor(hex: pair.0)), Color(NSColor(hex: pair.1))],
                                  startPoint: .topLeading, endPoint: .bottomTrailing))

@@ -24,6 +24,7 @@ pub mod launch;
 pub mod layout_actions;
 pub mod partial;
 pub mod project;
+pub mod project_tabs;
 pub mod project_tree;
 pub mod ref_actions;
 pub mod remote_actions;
@@ -306,6 +307,12 @@ pub struct App {
     pub requests: Vec<PlatformRequest>,
     /// Where the keyboard goes at the start of the next frame.
     pub focus_request: Option<Id>,
+    /// A file tree row being dragged inside the tree (#81).
+    pub tree_drag: Option<file_tree::TreeDrag>,
+    /// The projects as tabs along the top (#64): the row's state.
+    pub tabs: project_tabs::TabsState,
+    /// The height of that row this frame (0 without it).
+    pub tabs_height: f32,
     /// The widget with the keyboard, as of the start of this frame.
     pub focus: Option<Id>,
     /// Where the keyboard was before a popup opened, to give it back.
@@ -321,6 +328,8 @@ pub struct App {
     pub outline: OutlinePopup,
     /// What fetches pictures on the web for Markdown pages, asked of the platform the first time it is needed.
     picture_fetcher: Option<Option<crate::platform::HttpBytes>>,
+    /// What asks GitHub for authors' pictures (#82), and what to wake when one arrives; set at the first frame.
+    pub avatar_web: Option<Option<(crate::platform::HttpBytes, crate::platform::Waker)>>,
     pub settings_open_section: usize,
     pub quick_open: search::QuickOpen,
     pub find_in_path: search::FindInPath,
@@ -431,6 +440,9 @@ impl App {
             is_applying_edit: false,
             requests: Vec::new(),
             focus_request: None,
+            tree_drag: None,
+            tabs: Default::default(),
+            tabs_height: 0.0,
             focus: None,
             focus_before_popup: None,
             panels_before_maximize: None,
@@ -441,6 +453,7 @@ impl App {
             go_to_line: Default::default(),
             outline: Default::default(),
             picture_fetcher: None,
+            avatar_web: None,
             settings_open_section: 0,
             quick_open: Default::default(),
             find_in_path: Default::default(),
@@ -2024,7 +2037,7 @@ impl App {
     /// Whether turning the wheel on past the end of a diff moves to the next or previous file (PR #50).
     /// The card for `commit` of the repository at `root` (#55). The message's body is read in the background the first
     /// time; until then the card shows the rest.
-    pub fn commit_card(&mut self, root: &Path, commit: &git::Commit) -> crate::widgets::CommitCard {
+    pub fn commit_card(&mut self, root: &Path, commit: &git::Commit, on_github: bool) -> crate::widgets::CommitCard {
         let details = match self.commit_details.get(&commit.hash) {
             Some(known) => known.clone().unwrap_or_default(),
             None => {
@@ -2045,7 +2058,8 @@ impl App {
         };
         let author = if commit.email.is_empty() { commit.author.clone() } else { format!("{} <{}>", commit.author, commit.email) };
         let when = format!("{} ({})", crate::core::util::date_time_text(commit.date), crate::core::util::relative_text(commit.date));
-        crate::widgets::CommitCard { subject: commit.subject.clone(), details, author, when, hash: commit.hash.clone() }
+        let avatar = (self.settings.author_avatars != crate::app::settings::AuthorAvatars::Off).then(|| self.author_picture(&commit.email, on_github));
+        crate::widgets::CommitCard { subject: commit.subject.clone(), details, author, when, hash: commit.hash.clone(), name: commit.author.clone(), avatar }
     }
 
     pub fn set_scroll_into_next_file(&mut self, on: bool) {
@@ -2279,6 +2293,15 @@ impl App {
         self.go_to_line.set_text(&line.to_string());
         self.go_to_line.select_all();
         self.present(Popup::GoToLine);
+    }
+
+    /// An author's picture from GitHub (#82), where Settings and the repository allow it, once it has arrived.
+    pub fn author_picture(&self, email: &str, on_github: bool) -> Option<crate::paint::ImageSource> {
+        if !self.settings.author_avatars.github(on_github) {
+            return None;
+        }
+        let (fetch, wake) = self.avatar_web.as_ref()?.as_ref()?;
+        crate::avatars::picture(email, fetch, wake)
     }
 
     /// What fetches pictures on the web for Markdown pages, when Settings says they are fetched.

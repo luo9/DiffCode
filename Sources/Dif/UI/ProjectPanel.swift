@@ -1238,8 +1238,12 @@ struct LogPanel: View {
                      onDoubleClick: { _ in filesFocusToken += 1 },
                      onLastRowAppear: { if project.hasMoreCommits { project.loadLog(reset: false) } },
                      menu: { commit in store.logCommitMenu(commit, in: project) }) { commit, _, _ in
-            CommitRowView(commit: commit)
-                .onHover { CommitHoverCard.shared.hover(commit, in: project.url, inside: $0) }
+            CommitRowView(commit: commit, unpushed: project.unpushed.contains(commit.hash),
+                          avatars: store.settings.authorAvatars, onGitHub: project.onGitHub)
+                .onHover {
+                    CommitHoverCard.shared.hover(commit, in: project.url, inside: $0,
+                                                 avatars: store.settings.authorAvatars, onGitHub: project.onGitHub)
+                }
         }
     }
 
@@ -1253,6 +1257,10 @@ struct LogPanel: View {
 
 private struct CommitRowView: View {
     var commit: Commit
+    /// On no remote yet (#82).
+    var unpushed = false
+    var avatars = Settings.AuthorAvatars.off
+    var onGitHub = false
 
     private static let relative: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
@@ -1270,6 +1278,10 @@ private struct CommitRowView: View {
                     .lineLimit(1)
             }
             HStack(spacing: 6) {
+                if avatars != .off {
+                    AuthorAvatar(name: commit.author, email: commit.email, github: avatars == .github && onGitHub, size: 14)
+                        .padding(.trailing, -1)
+                }
                 Text(commit.author).lineLimit(1)
                 Text("·")
                 Text(Self.relative.localizedString(for: commit.date, relativeTo: Date()))
@@ -1277,6 +1289,7 @@ private struct CommitRowView: View {
                 if commit.isMerge {
                     Image(systemName: "arrow.triangle.merge").font(.ui(size: 9))
                 }
+                if unpushed { UnpushedMark() }
                 Text(commit.shortHash).font(.code(10.5))
             }
             .font(.ui(size: 11))
@@ -1424,9 +1437,13 @@ private struct CommitDetail: View {
                             Text(L("\(picked) commits picked: what they changed together", "选中了 \(picked) 个提交：合在一起的改动"))
                             Spacer()
                         } else {
-                            Text(commit.author)
-                            Text(commit.date.formatted(date: .abbreviated, time: .shortened))
-                            Spacer()
+                            if store.settings.authorAvatars != .off {
+                                AuthorAvatar(name: commit.author, email: commit.email,
+                                             github: store.settings.authorAvatars == .github && project.onGitHub, size: 14)
+                            }
+                            Text(commit.author).lineLimit(1)
+                            Text(commit.date.formatted(date: .abbreviated, time: .shortened)).lineLimit(1).layoutPriority(1)
+                            Spacer(minLength: 4)
                             Button {
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString(commit.hash, forType: .string)
@@ -1436,6 +1453,7 @@ private struct CommitDetail: View {
                                     Text(commit.shortHash).font(.code(10.5))
                                     Image(systemName: "doc.on.doc").font(.ui(size: 9))
                                 }
+                                .fixedSize()
                             }
                             .buttonStyle(.plain)
                             .help(L("Copy full hash", "复制完整哈希"))
@@ -1443,6 +1461,9 @@ private struct CommitDetail: View {
                     }
                     .font(.ui(size: 11))
                     .foregroundStyle(Color.difText3)
+                    if project.selectedCommitIDs.count <= 1 {
+                        CommitBranchesLine(branches: project.commitBranches, unpushed: project.unpushed.contains(commit.hash))
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
