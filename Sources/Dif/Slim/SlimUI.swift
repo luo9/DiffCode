@@ -94,6 +94,12 @@ enum SlimUI {
         }
     }
 
+    /// Settings' note under the AI command: it only writes commit messages here, the review (in a terminal) being left out.
+    static var aiCommandNote: String {
+        L("Writes commit messages (✨ by Commit). It runs on this Mac; DiffCode stores no keys",
+          "生成提交说明（提交按钮旁的 ✨）。命令在本机运行，DiffCode 不保存任何密钥")
+    }
+
     /// "Stop Tracking and Add to .gitignore" in the Changes list, which had it in the file tree.
     static func addUntrackItem(_ row: ChangeRow, in project: Project, store: AppStore, to menu: NSMenu) {
         guard let target = untrackTarget(for: row) else { return }

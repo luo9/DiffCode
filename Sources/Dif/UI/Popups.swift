@@ -1156,7 +1156,8 @@ struct SettingsView: View {
             if AppEnvironment.canRunAI {
                 VStack(alignment: .trailing, spacing: 6) {
                     row(L("AI command", "AI 命令")) { aiPicker(settings.aiCommand) }
-                    Text(L("Writes commit messages (✨ by Commit) and reviews commits (a commit's menu). It runs on this Mac; DiffCode stores no keys",
+                    Text(!AppEnvironment.hasTerminal ? SlimUI.aiCommandNote : // Slim UI
+                         L("Writes commit messages (✨ by Commit) and reviews commits (a commit's menu). It runs on this Mac; DiffCode stores no keys",
                            "生成提交说明（提交按钮旁的 ✨）并审查提交（提交的右键菜单）。命令在本机运行，DiffCode 不保存任何密钥"))
                         .font(.ui(size: 11.5))
                         .foregroundStyle(Color.difText3)
