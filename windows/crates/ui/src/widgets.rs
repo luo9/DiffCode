@@ -256,6 +256,34 @@ pub fn vscrollbar(ui: &mut Ui, id: Id, rect: Rect, content: f32, scroll: &mut Sc
     }
 }
 
+/// A horizontal scrollbar with an inset track. The visible width includes the margins outside the track.
+pub fn hscrollbar(ui: &mut Ui, id: Id, track: Rect, visible: f32, content: f32, scroll: &mut Scroll) {
+    let t = ui.theme;
+    let limit = content - visible;
+    let width = (track.w * visible / content).max(t.s(24.0));
+    let travel = track.w - width;
+    if limit <= 0.5 || travel <= 0.0 {
+        return;
+    }
+    let hit = ui.interact_bar(id, track);
+    let left = |offset: f32| track.x + offset / limit * travel;
+    if hit.pressed {
+        let start = ui.mouse().x - left(scroll.offset);
+        scroll.grab = Some(if (0.0..=width).contains(&start) { start } else { width / 2.0 });
+    }
+    if hit.dragging {
+        if let Some(grab) = scroll.grab {
+            scroll.offset = ((ui.mouse().x - track.x - grab) / travel).clamp(0.0, 1.0) * limit;
+        }
+    } else {
+        scroll.grab = None;
+    }
+    let active = hit.hovered || hit.dragging;
+    let h = t.s(if active || t.strong_scrollbars { 7.0 } else { 5.0 });
+    let thumb = Rect::new(left(scroll.offset), track.center().y - h / 2.0, width, h);
+    ui.round(thumb, h / 2.0, t.text.alpha(if active { 0.55 } else if t.strong_scrollbars { 0.42 } else { 0.26 }));
+}
+
 // MARK: Splitters
 
 /// A draggable edge between two panes. `value` is the size it controls; `sign` is +1 when dragging right/down grows
@@ -323,10 +351,11 @@ pub(crate) fn draw_commit_card(ui: &mut Ui, card: &CommitCard, anchor: Rect) {
             style.overflow = Overflow::Wrap;
             ui.text_layout(text, style)
         };
-        let title = wrapped(ui, if card.subject.is_empty() { &card.hash } else { &card.subject }, t.font_w(12.5, Weight::Semibold));
+        let subject = crate::commit_emoji::display(&card.subject);
+        let title = wrapped(ui, if card.subject.is_empty() { &card.hash } else { &subject }, t.font_w(12.5, Weight::Semibold));
         // At most 24 lines of the rest, as the Mac's card.
         let details: String = card.details.lines().take(24).collect::<Vec<_>>().join("\n");
-        let details = (!details.is_empty()).then(|| wrapped(ui, &details, t.font(12.0)));
+        let details = (!details.is_empty()).then(|| wrapped(ui, &crate::commit_emoji::display(&details), t.font(12.0)));
         let line = |ui: &mut Ui, text: &str, font: Font| {
             let mut style = TextStyle::new(font);
             style.max_width = Some(inner);

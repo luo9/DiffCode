@@ -41,7 +41,14 @@ pub fn viewer_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &m
     viewer_header(app, ui, id, header);
     ui.hline(area.x, area.y, area.w, t.hairline);
     area.take_top(1.0);
+    // A terminal dragged up over the viewer may leave it only its header (#99): what is under the header is cut off
+    // where the viewer ends, not drawn into the header.
+    ui.clipped(area, |ui| viewer_body(app, vs, ui, platform, id, area));
+}
 
+/// What is under the viewer's header: the bars, then the file or the comparison.
+fn viewer_body(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn Platform, id: ProjectId, mut area: Rect) {
+    let t = ui.theme;
     let url = app.project(id).map(|p| p.url.clone());
     let conflict_path = app
         .viewer
@@ -348,17 +355,19 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
                 }
             }
         }
-        let text = format!("{:.0} ms", app.viewer.load_milliseconds);
-        let font = t.font_w(10.5, Weight::Medium);
-        let w = ui.text_width(&text, font).ceil();
-        if app.viewer.load_milliseconds > 0.0 && right - w - t.s(12.0) >= min_left + t.s(60.0) {
-            // Load time, shown because being fast is the point.
-            right -= w + t.s(6.0);
-            let r = Rect::new(right, rect.y, w + 1.0, rect.h);
-            ui.label_with(r, &text, font, t.text3, Align::Left, Overflow::Clip);
-            let hover = ui.interact(Id::new("load-ms"), r);
-            ui.tooltip(&hover, &l("Time to load, diff and highlight this file", "加载、比较并高亮这个文件所用的时间"));
-            right -= t.s(6.0);
+        // Closes the file on screen (#87), as the terminal's ✕ closes its tab.
+        if fits(right, 1.0) {
+            let r = next(&mut right);
+            let hover = ui.interact(Id::new("viewer-close"), r);
+            if hover.hovered {
+                ui.round(r, t.s(5.0), t.hover);
+            }
+            let g = t.s(10.0);
+            ui.icon(Icon::Dismiss, r.centered(Size::new(g, g)), if hover.hovered { t.text } else { t.text2 });
+            ui.tooltip(&hover, &app.tip(l("Close File", "关闭文件"), "view.closeFile"));
+            if hover.clicked {
+                app.close_viewer_file();
+            }
         }
     }
 
@@ -438,7 +447,14 @@ fn viewer_header(app: &mut App, ui: &mut Ui, id: ProjectId, rect: Rect) {
         x += w + t.s(8.0);
     }
     let hover = ui.interact(Id::new("viewer-path"), Rect::new(label_start, rect.y, (x - label_start).max(0.0), rect.h));
-    let tip = request.old_path.as_ref().map(|o| format!("{o} → {}", request.path)).unwrap_or_else(|| request.path.clone());
+    let mut tip = request.old_path.as_ref().map(|o| format!("{o} → {}", request.path)).unwrap_or_else(|| request.path.clone());
+    // The time taken to load, diff and highlight the file: here, not in the header, where it was a number that changed
+    // with every file.
+    let ms = app.viewer.load_milliseconds;
+    if ms > 0.0 {
+        let ms = format!("{ms:.0}");
+        tip = format!("{tip}\n{}", lf!("Loaded in {ms} ms", "加载用时 {ms} ms"));
+    }
     ui.tooltip(&hover, &tip);
 
     if app.viewer.is_dirty {

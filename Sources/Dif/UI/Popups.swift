@@ -14,6 +14,10 @@ struct PopupLayer: View {
         case .dialog:
             if let request = store.dialog {
                 ZStack {
+                    // Asked from the Git graph, the question floats over it (#84); the graph only shows.
+                    if store.graphUnderDialog {
+                        GitGraphLayer().allowsHitTesting(false)
+                    }
                     Color.black.opacity(0.28)
                         .contentShape(Rectangle())
                         .onTapGesture { store.answerDialog(confirmed: false) }
@@ -859,11 +863,12 @@ struct SettingsView: View {
 
     /// The groups Settings is in, listed down its left side.
     enum Section: String, CaseIterable {
-        case general, fonts, viewer, git
+        case general, themes, fonts, viewer, git
 
         var title: String {
             switch self {
             case .general: L("General", "通用")
+            case .themes: L("Themes", "主题")
             case .fonts: L("Fonts", "字体")
             case .viewer: L("Code View", "代码视图")
             case .git: L("Git & Tools", "Git 与工具")
@@ -873,6 +878,7 @@ struct SettingsView: View {
         var symbol: String {
             switch self {
             case .general: "gearshape"
+            case .themes: "paintpalette"
             case .fonts: "textformat.size"
             case .viewer: "doc.text.magnifyingglass"
             case .git: "arrow.triangle.branch"
@@ -922,17 +928,13 @@ struct SettingsView: View {
         }
         .onAppear { store.settings.reloadLanguage() }
         .task {
-            let themeFolder = ThemeLibrary.shared.folder
             let canRunAI = AppEnvironment.canRunAI
             async let loadedFamilies = Task.detached(priority: .userInitiated) { MonospaceFonts.installed() }.value
             async let loadedEditors = Task.detached(priority: .userInitiated) { EditorDetection.installed() }.value
             async let loadedAITools = Task.detached(priority: .userInitiated) {
                 canRunAI ? AICommand.installed(searching: AppEnvironment.toolEnvironment(waitingUpTo: 5)["PATH"] ?? "") : []
             }.value
-            async let loadedThemes = Task.detached(priority: .userInitiated) {
-                ThemeLibrary.customThemes(in: themeFolder)
-            }.value
-            let (newFamilies, newEditors, newAITools, newThemes) = await (loadedFamilies, loadedEditors, loadedAITools, loadedThemes)
+            let (newFamilies, newEditors, newAITools) = await (loadedFamilies, loadedEditors, loadedAITools)
             if newFamilies != families {
                 Self.cachedFamilies = newFamilies
                 families = newFamilies
@@ -945,7 +947,6 @@ struct SettingsView: View {
                 Self.cachedAITools = newAITools
                 aiTools = newAITools
             }
-            ThemeLibrary.shared.applyCustomThemes(newThemes)
         }
         .onChange(of: store.settings.appearance) { _, _ in
             store.settings.save()
@@ -980,6 +981,7 @@ struct SettingsView: View {
     @ViewBuilder private func page(_ section: Section) -> some View {
         switch section {
         case .general: generalPage
+        case .themes: ThemesPage(store: store)
         case .fonts: fontsPage
         case .viewer: viewerPage
         case .git: gitPage
@@ -1015,7 +1017,6 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(width: UI.s(240), alignment: .trailing)
             }
-            row(L("Color scheme", "配色方案")) { schemePicker(settings.scheme) }
             // Any command's keys, changed in the keymap (#74).
             row(L("Keymap", "快捷键")) {
                 HStack(spacing: 10) {
@@ -1221,6 +1222,17 @@ struct SettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if AppEnvironment.hasTerminal {
+                VStack(alignment: .trailing, spacing: 6) {
+                    row(L("Terminal shell", "终端 shell")) { shellPicker(settings.terminalShell) }
+                    Text(L("New terminals run it; repositories on another computer use the shell there",
+                           "新开的终端用它；其他电脑上的仓库用那边的 shell"))
+                        .font(.ui(size: 11.5))
+                        .foregroundStyle(Color.difText3)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if CommandLineTool.script != nil {
                 VStack(alignment: .trailing, spacing: 6) {
                     row(L("Command line", "命令行")) { commandLineControl }
@@ -1277,34 +1289,6 @@ struct SettingsView: View {
         .frame(width: UI.s(240), alignment: .trailing)
     }
 
-    /// The built-in schemes, the imported ones and the ways to add or change one (#26).
-    private func schemePicker(_ current: String) -> some View {
-        let library = ThemeLibrary.shared
-        let (importing, exporting, folder) = ("\u{0}import", "\u{0}export", "\u{0}folder")
-        let listed = BuiltinThemes.keys.contains(current) || library.customThemes.contains { $0.key == current }
-        return Picker("", selection: Binding(get: { current }, set: { key in
-            switch key {
-            case importing: store.presentImportTheme()
-            case exporting: store.presentExportTheme()
-            case folder: store.showThemesFolder()
-            default: store.settings.chooseScheme(key)
-            }
-        })) {
-            ForEach(BuiltinThemes.keys, id: \.self) { Text(BuiltinThemes.title($0)).tag($0) }
-            if !library.customThemes.isEmpty || !listed { Divider() }
-            ForEach(library.customThemes) { Text($0.name).tag($0.key) }
-            // A theme file that is gone: shown by its name, drawn in the default colours.
-            if !listed { Text(library.spec.name).tag(current) }
-            Divider()
-            Text(L("Import Theme…", "导入主题…")).tag(importing)
-            Text(L("Export Current Theme…", "导出当前主题…")).tag(exporting)
-            Text(L("Show Themes Folder", "打开主题文件夹")).tag(folder)
-        }
-        .pickerStyle(.menu)
-        .labelsHidden()
-        .frame(width: UI.s(240), alignment: .trailing)
-    }
-
     /// The editors found here, the command in use when it is none of them, and a way to type a command.
     private func editorPicker(_ current: ExternalEditor?) -> some View {
         let custom = "\u{0}custom"
@@ -1350,6 +1334,33 @@ struct SettingsView: View {
             Text(L("Not set", "未设置")).tag(String?.none)
             if !aiTools.isEmpty || typed != nil { Divider() }
             ForEach(aiTools, id: \.self) { Text($0).tag(String?.some($0)) }
+            if let typed { Text(typed).tag(String?.some(typed)) }
+            Divider()
+            Text(L("Custom Command…", "自定义命令…")).tag(String?.some(custom))
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .frame(width: UI.s(240), alignment: .trailing)
+    }
+
+    /// The shells `/etc/shells` lists, read once.
+    private static let installedShells = Shell.installed
+
+    /// The login shell, the shells installed and the command in use, and a way to type one (#92).
+    private func shellPicker(_ current: String?) -> some View {
+        let custom = "\u{0}custom"
+        let shells = Self.installedShells
+        let typed = current.flatMap { shells.contains($0) ? nil : $0 }
+        return Picker("", selection: Binding(get: { current }, set: { choice in
+            if choice == custom {
+                store.editTerminalShell()
+            } else {
+                store.setTerminalShell(choice)
+            }
+        })) {
+            Text(L("Automatic (\(Shell.name))", "自动（\(Shell.name)）")).tag(String?.none)
+            if !shells.isEmpty || typed != nil { Divider() }
+            ForEach(shells, id: \.self) { Text($0).tag(String?.some($0)) }
             if let typed { Text(typed).tag(String?.some(typed)) }
             Divider()
             Text(L("Custom Command…", "自定义命令…")).tag(String?.some(custom))

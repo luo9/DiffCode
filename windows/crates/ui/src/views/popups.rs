@@ -25,7 +25,16 @@ pub fn popups(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn
     let Some(popup) = app.popup else { return };
     match popup {
         Popup::GitGraph => git_graph::git_graph(app, vs, ui, platform),
-        Popup::Dialog => dialog::dialog(app, vs, ui, platform),
+        Popup::Dialog => {
+            // Asked from the Git graph, the question floats over it (#84).
+            if app.graph_under_dialog {
+                git_graph::git_graph(app, vs, ui, platform);
+                if app.popup != Some(Popup::Dialog) {
+                    return;
+                }
+            }
+            dialog::dialog(app, vs, ui, platform)
+        }
         _ => {
             let t = ui.theme;
             ui.with_layer(layer::POPUP, |ui| {
@@ -1078,6 +1087,7 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
         let icon = t.s(15.0);
         let glyph = match section {
             SettingsSection::General => Icon::Settings,
+            SettingsSection::Themes => Icon::Image,
             SettingsSection::Fonts => Icon::TextCaseTitle,
             SettingsSection::Viewer => Icon::DocumentText,
             SettingsSection::Git => Icon::Branch,
@@ -1089,6 +1099,9 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
         if hit.clicked && !selected {
             app.settings_section = section;
             vs.scroll(Id::new("settings-scroll")).offset = 0.0;
+            if section == SettingsSection::Themes {
+                app.themes.reload_if_changed();
+            }
         }
     }
 
@@ -1146,15 +1159,6 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 if let Some(i) = segmented(ui, Id::new("set-appearance"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &titles, current) {
                     app.settings.appearance = Appearance::ALL[i];
                     app.settings.save();
-                }
-
-                // Built in, or a theme file the user imported (#26); the menu also imports, exports and shows the folder.
-                let r = row(ui, &mut y, &l("Color scheme", "配色方案"));
-                let key = app.themes.key();
-                let title = if crate::theme_file::BUILTIN_KEYS.contains(&key) { crate::theme_file::builtin_title(key) } else { app.themes.spec().name.clone() };
-                if let Some(at) = dropdown_button(ui, Id::new("set-scheme"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
-                    let items = app.scheme_menu();
-                    app.open_choice_menu(at, items);
                 }
 
                 let r = row(ui, &mut y, &l("Layout", "布局"));
@@ -1250,6 +1254,7 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                     y += t.s(32.0);
                 }
             }
+            SettingsSection::Themes => y = super::themes::page(app, vs, ui, body) + t.s(16.0),
             SettingsSection::Fonts => {
                 let r = row(ui, &mut y, &l("Code font", "代码字体"));
                 let picked = app.settings.code_font.clone();
@@ -1434,6 +1439,28 @@ fn settings(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn P
                 );
                 y += t.s(28.0);
 
+                if app.has_terminal() {
+                    let r = row(ui, &mut y, &l("Terminal shell", "终端 shell"));
+                    let usual = crate::terminal::usual_name();
+                    let title = app.settings.terminal_shell.as_deref().map_or_else(|| lf!("Automatic ({usual})", "自动（{usual}）"), crate::terminal::shell_title);
+                    if let Some(at) = dropdown_button(ui, Id::new("set-shell"), Rect::new(r.right() - control_w, r.y, control_w, r.h), &title) {
+                        // The shells installed are looked for only now, on a thread of their own.
+                        app.jobs.spawn(crate::terminal::installed_shells, move |app: &mut App, shells| {
+                            if app.popup == Some(Popup::Settings) {
+                                let items = shell_menu(app, shells);
+                                app.open_choice_menu(at, items);
+                            }
+                        });
+                    }
+                    let line = Rect::new(body.x, y - t.s(12.0), body.w, t.s(24.0));
+                    let note = l(
+                        "New terminals run it; repositories in WSL or on another computer use the shell there",
+                        "新开的终端用它；WSL 里和其他电脑上的仓库用那边的 shell",
+                    );
+                    ui.label_with(line, &note, t.font(11.5), t.text3, Align::Right, Overflow::Ellipsis);
+                    y += t.s(28.0);
+                }
+
             }
         }
         // The last row's gap is the bottom margin; what was worked out for the panel is what was drawn.
@@ -1458,13 +1485,14 @@ fn settings_height(app: &App, ui: &Ui, section: SettingsSection, restart: bool, 
     let t = ui.theme;
     let (rows, notes, extra) = match section {
         // Restart Now under the language, and the version with Check Now under the updates.
-        SettingsSection::General => (6 + usize::from(updates), 0, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
+        SettingsSection::General => (5 + usize::from(updates), 0, if restart { 32.0 } else { 0.0 } + if updates { 32.0 } else { 0.0 }),
+        SettingsSection::Themes => return t.s(super::themes::HEIGHT + 40.0),
         SettingsSection::Fonts => (if app.has_terminal() { 5 } else { 3 }, 0, 0.0),
         // The web pictures' line.
         SettingsSection::Viewer => (5, 1, 0.0),
         // The staging area's, Commit and Push's (#62), the automatic fetch's (#51), the author pictures' (#82), the
-        // proxy's (#66) and the AI command's (#35).
-        SettingsSection::Git => (7, 6, 0.0),
+        // proxy's (#66), the AI command's (#35) and the terminal shell's (#92).
+        SettingsSection::Git => (7 + usize::from(app.has_terminal()), 6 + usize::from(app.has_terminal()), 0.0),
     };
     let rows = rows as f32;
     t.s(20.0) * 2.0 + rows * t.s(28.0) + (rows - 1.0) * t.s(16.0) + notes as f32 * t.s(28.0) + t.s(extra)
@@ -1543,6 +1571,25 @@ fn ai_menu(app: &App, tools: Vec<String>) -> Vec<MenuItem> {
         items.pop();
     }
     items.push(MenuItem::new(l("Custom Command…", "自定义命令…"), |app| app.edit_ai_command(None)));
+    items
+}
+
+/// The usual shell, the shells installed and the command in use, ticked, and a command of the user's own (#92).
+fn shell_menu(app: &App, shells: Vec<(String, String)>) -> Vec<MenuItem> {
+    let current = app.settings.terminal_shell.clone();
+    let usual = crate::terminal::usual_name();
+    let mut items = vec![MenuItem::new(lf!("Automatic ({usual})", "自动（{usual}）"), |app| app.set_terminal_shell(None)).checked(current.is_none())];
+    let typed = current.clone().filter(|c| !shells.iter().any(|(_, command)| command == c));
+    let typed = typed.map(|c| (crate::terminal::shell_title(&c), c));
+    if !shells.is_empty() || typed.is_some() {
+        items.push(MenuItem::separator());
+    }
+    for (name, command) in shells.into_iter().chain(typed) {
+        let checked = current.as_deref() == Some(command.as_str());
+        items.push(MenuItem::new(name, move |app| app.set_terminal_shell(Some(command))).checked(checked));
+    }
+    items.push(MenuItem::separator());
+    items.push(MenuItem::new(l("Custom Command…", "自定义命令…"), |app| app.edit_terminal_shell()));
     items
 }
 

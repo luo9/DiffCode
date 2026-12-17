@@ -19,6 +19,46 @@ enum Shell {
 
     static var name: String { (path as NSString).lastPathComponent }
 
+    /// What a terminal runs: the command chosen in Settings (#92), or with none the login shell.
+    struct Launch: Equatable {
+        var executable: String
+        /// What follows the program's name, as written.
+        var arguments: [String]
+        /// Started as a login shell, a dash before its name, as the login shell is: a program written alone.
+        var login: Bool
+        var name: String { (executable as NSString).lastPathComponent }
+
+        /// The words `PTYProcess` starts it with, its name first.
+        var argv: [String] { [login ? "-" + name : name] + arguments }
+        /// The words `exec` takes it back with after a command, as `sh` would read them (`-l` for a login shell).
+        var execWords: [String] { [executable] + (login ? ["-l"] : arguments) }
+    }
+
+    /// The shell `command` runs (#92): its program, looked for on the PATH when it has no folder, and its arguments as
+    /// written; a program alone starts as a login shell. Nothing chosen, or a quote left open: the login shell.
+    static func launch(_ command: String?) -> Launch {
+        guard let words = command.flatMap(EditorCommand.split), let program = words.first else {
+            return Launch(executable: path, arguments: [], login: true)
+        }
+        let found = EditorLauncher.locate(program) ?? (program as NSString).expandingTildeInPath
+        return Launch(executable: found, arguments: Array(words.dropFirst()), login: words.count == 1)
+    }
+
+    /// The shells `/etc/shells` (its text) lists that `exists` finds, each once: what Settings offers (#92).
+    static func listed(_ text: String, exists: (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) }) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for line in text.split(whereSeparator: \.isNewline).map({ $0.trimmingCharacters(in: .whitespaces) })
+        where line.hasPrefix("/") && exists(line) {
+            let real = (line as NSString).resolvingSymlinksInPath
+            if seen.insert(real).inserted { out.append(line) }
+        }
+        return out
+    }
+
+    /// The shells installed here, from `/etc/shells`.
+    static var installed: [String] { listed((try? String(contentsOfFile: "/etc/shells", encoding: .utf8)) ?? "") }
+
     /// Quotes `text` so a POSIX shell reads it back as one word. Plain paths are left as they are.
     static func quote(_ text: String) -> String {
         let safe = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-+@:,%=")
@@ -238,20 +278,53 @@ final class DifTerminalView: TerminalView, @preconcurrency TerminalViewDelegate 
     /// What a trackpad has moved that does not yet add up to a whole line.
     private var wheelRemainder: CGFloat = 0
     private var wheelMonitor: Any?
+    private var keyMonitor: Any?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         matchBackingScale()
-        // SwiftTerm's own `scrollWheel` cannot be overridden from outside it, so the wheel is taken before it.
+        // SwiftTerm's own `scrollWheel` and `keyDown` cannot be overridden from outside it, so the wheel and the
+        // keys it gets wrong are taken before it.
         if window != nil, wheelMonitor == nil {
             wheelMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
                 guard let self, self.wheel(event) else { return event }
                 return nil
             }
-        } else if window == nil, let wheelMonitor {
-            NSEvent.removeMonitor(wheelMonitor)
-            self.wheelMonitor = nil
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, event.window === self.window, self.window?.firstResponder === self,
+                      let bytes = Self.modifiedKey(event.charactersIgnoringModifiers, flags: event.modifierFlags,
+                                                   optionAsMeta: self.optionAsMetaKey) else { return event }
+                self.send(bytes)
+                return nil
+            }
+        } else if window == nil {
+            for monitor in [wheelMonitor, keyMonitor].compactMap({ $0 }) { NSEvent.removeMonitor(monitor) }
+            wheelMonitor = nil
+            keyMonitor = nil
         }
+    }
+
+    /// An arrow key, Home or End with ⇧, ⌥ or ⌃, as xterm sends it (`ESC [1;<modifiers><key>`): how a program tells
+    /// ⇧← from ← (Codex answers its questions with ⇧←). SwiftTerm sent nothing for ⇧ with these keys, nothing for
+    /// ⌃↑ and ⌃↓, and a stray character for ⌥↑ and ⌥↓. ⌥← and ⌥→ stay with SwiftTerm, which moves by word
+    /// (`ESC b`, `ESC f`) as Terminal does; with ⌘ the keys are the app's. nil: not such a key.
+    static func modifiedKey(_ characters: String?, flags: NSEvent.ModifierFlags, optionAsMeta: Bool) -> [UInt8]? {
+        let flags = flags.intersection([.command, .shift, .option, .control])
+        guard !flags.isEmpty, !flags.contains(.command), let scalars = characters?.unicodeScalars,
+              scalars.count == 1, let scalar = scalars.first else { return nil }
+        let key: String
+        switch Int(scalar.value) {
+        case NSUpArrowFunctionKey: key = "A"
+        case NSDownArrowFunctionKey: key = "B"
+        case NSRightArrowFunctionKey: key = "C"
+        case NSLeftArrowFunctionKey: key = "D"
+        case NSHomeFunctionKey: key = "H"
+        case NSEndFunctionKey: key = "F"
+        default: return nil
+        }
+        if flags == .option, optionAsMeta, key == "C" || key == "D" { return nil }
+        let modifiers = 1 + (flags.contains(.shift) ? 1 : 0) + (flags.contains(.option) ? 2 : 0) + (flags.contains(.control) ? 4 : 0)
+        return Array("\u{1b}[1;\(modifiers)\(key)".utf8)
     }
 
     /// Scrolling, as other Mac terminals do it. A program that asked for the mouse gets the wheel as its buttons
@@ -358,7 +431,7 @@ final class TerminalSession: Identifiable {
     /// Set by the running program (OSC 0/2); empty until one does.
     var title = ""
     /// The program in the foreground: the shell itself, or whatever it is running.
-    var processName = Shell.name
+    var processName: String
     /// Something other than the shell is in the foreground.
     var isBusy = false
     /// The terminal rang its bell while it was not being looked at.
@@ -374,11 +447,15 @@ final class TerminalSession: Identifiable {
     @ObservationIgnored private var pty: PTYProcess?
     @ObservationIgnored private var startedAt = Date.distantPast
     @ObservationIgnored private let start: TerminalStart?
+    /// The shell it runs on this Mac (#92).
+    @ObservationIgnored let launch: Shell.Launch
 
-    init(projectID: UUID?, directory: URL, fontSize: Double, fontFamily: String?, start: TerminalStart? = nil) {
+    init(projectID: UUID?, directory: URL, fontSize: Double, fontFamily: String?, start: TerminalStart? = nil, shell: String? = nil) {
         self.projectID = projectID
         self.directory = directory
         self.start = start
+        launch = Shell.launch(shell)
+        processName = directory.isSSH ? Shell.name : launch.name
         view = DifTerminalView(frame: NSRect(x: 0, y: 0, width: 720, height: 260))
         view.font = Self.font(size: fontSize, family: fontFamily)
         view.enableFileDrops()
@@ -442,7 +519,8 @@ final class TerminalSession: Identifiable {
                                        environment: environment, directory: start, size: view.windowSize)
         } else {
             // A leading dash in argv[0] is how a shell is told it is a login shell, which is what loads the user's PATH.
-            spawned = PTYProcess.spawn(executable: Shell.path, arguments: ["-" + Shell.name],
+            // The shell chosen in Settings (#92), else the login shell.
+            spawned = PTYProcess.spawn(executable: launch.executable, arguments: launch.argv,
                                        environment: Shell.environment(directory: start),
                                        directory: start, size: view.windowSize)
         }
@@ -463,7 +541,7 @@ final class TerminalSession: Identifiable {
 
     private func couldNotStart() {
         hasEnded = true
-        view.feed(text: L("Could not start \(Shell.path).", "无法启动 \(Shell.path)。") + "\r\n")
+        view.feed(text: L("Could not start \(launch.executable).", "无法启动 \(launch.executable)。") + "\r\n")
     }
 
     private func shellExited(_ pid: pid_t) {
@@ -506,7 +584,7 @@ final class TerminalSession: Identifiable {
         let busy = foreground != pty.pid
         var buffer = [CChar](repeating: 0, count: 256)
         let length = proc_name(foreground, &buffer, UInt32(buffer.count))
-        var name = length > 0 ? String(cString: buffer) : Shell.name
+        var name = length > 0 ? String(cString: buffer) : launch.name
         if name.hasPrefix("-") { name.removeFirst() }
         if busy != isBusy { isBusy = busy }
         if name != processName { processName = name }
@@ -559,11 +637,18 @@ final class TerminalManager {
     /// How long the panel takes to fill the window, and to go back.
     static let maximizeDuration = 0.28
 
-    var sessions: [TerminalSession] = [] { didSet { updatePolling() } }
+    var sessions: [TerminalSession] = [] {
+        didSet {
+            updatePolling()
+            saveTabs()
+        }
+    }
     var isVisible = false {
         didSet {
             guard isVisible != oldValue else { return }
             updatePolling()
+            // A project whose terminal shows gets its tabs from last time (#88).
+            if isVisible, let project = store?.currentProject { restoreTabs(for: project) }
             // Remembered, so the terminals come back when DiffCode starts again (#40).
             if let settings = store?.settings, settings.terminalVisible != isVisible {
                 settings.terminalVisible = isVisible
@@ -595,6 +680,12 @@ final class TerminalManager {
 
     @ObservationIgnored weak var store: AppStore?
     @ObservationIgnored private var lastActive: [UUID: UUID] = [:]
+    /// Tabs open when DiffCode last quit (#88), each opened again the first time its project's terminal shows, so
+    /// projects not looked at start no shell.
+    @ObservationIgnored var pendingTabs: [SavedTerminalTab] = []
+    /// The main window keeps its tabs for next time; a folder's window doesn't.
+    @ObservationIgnored private var savesTabs = false
+    @ObservationIgnored private var quitting = false
     @ObservationIgnored private var focusObservation: NSKeyValueObservation?
     @ObservationIgnored private var pollTimer: Timer?
 
@@ -709,6 +800,7 @@ final class TerminalManager {
     /// ⌥F12, as in the IDE: show and focus the terminal, or hide it when it already has focus.
     func toggle() {
         guard AppEnvironment.hasTerminal, let store, let project = store.currentProject else { return }
+        restoreTabs(for: project)
         let shown = shown(in: project)
         if isVisible, let shown, focusedID == shown.id {
             // The last part on screen stays (#43).
@@ -727,12 +819,87 @@ final class TerminalManager {
         if hadFocus { store?.focusAfterHiding() }
     }
 
-    /// The terminals were on screen when DiffCode quit (#40): they come back, with a shell in the current project, as
-    /// ⌥F12 would bring them; the keyboard stays where it is.
+    /// The terminals were on screen when DiffCode quit (#40): they come back, as ⌥F12 would bring them; the keyboard
+    /// stays where it is. The main window's tabs from then open again, each project's the first time its terminal
+    /// shows (#88); without them (saved by an older version), a shell in the current project.
     func restoreAtLaunch() {
-        guard AppEnvironment.hasTerminal, let store, store.settings.terminalVisible,
-              let project = store.currentProject, !project.needsAccess else { return }
+        guard AppEnvironment.hasTerminal, let store else { return }
+        savesTabs = store.single == nil
+        let ready = store.settings.terminalVisible && store.currentProject.map { !$0.needsAccess } == true
+        if savesTabs, let saved = store.settings.terminalTabs {
+            pendingTabs = saved
+            if ready { isVisible = true }
+            return
+        }
+        guard ready, let project = store.currentProject else { return }
         open(in: project, takeFocus: false)
+    }
+
+    /// Another project became the current one: its tabs from last time open if the terminals show (#88).
+    func projectChanged() {
+        if isVisible, let project = store?.currentProject { restoreTabs(for: project) }
+    }
+
+    /// Opens again the project's tabs that were open when DiffCode last quit (#88), each in its folder, the one used
+    /// last there picked; tabs of the home folder come along with the first. The keyboard stays where it is. True when
+    /// any opened.
+    @discardableResult
+    func restoreTabs(for project: Project) -> Bool {
+        guard !pendingTabs.isEmpty, !project.needsAccess else { return false }
+        var mine: [SavedTerminalTab] = [], home: [SavedTerminalTab] = []
+        pendingTabs.removeAll { tab in
+            if tab.project == project.key {
+                mine.append(tab)
+                return true
+            }
+            if tab.project.isEmpty {
+                home.append(tab)
+                return true
+            }
+            return false
+        }
+        guard !mine.isEmpty || !home.isEmpty else { return false }
+        let before = selectedID
+        var active: TerminalSession?, last: TerminalSession?
+        for tab in mine {
+            let folder = Self.isFolder(tab.directory) ? URL(fileURLWithPath: tab.directory) : project.url
+            guard let session = add(projectID: project.id, directory: folder, start: nil, takeFocus: false) else { continue }
+            last = session
+            if tab.active { active = session }
+        }
+        for tab in home {
+            let folder = Self.isFolder(tab.directory) ? URL(fileURLWithPath: tab.directory) : URL(fileURLWithPath: NSHomeDirectory())
+            add(projectID: nil, directory: folder, start: nil, takeFocus: false)
+        }
+        if let shown = active ?? last {
+            lastActive[project.id] = shown.id
+            selectedID = shown.id
+        } else {
+            selectedID = before
+        }
+        saveTabs()
+        return true
+    }
+
+    private static func isFolder(_ path: String) -> Bool {
+        var isDirectory: ObjCBool = false
+        return !path.isEmpty && FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    /// Keeps the tabs for next time (#88): every one open, in the list's order, and those not opened again yet.
+    func saveTabs() {
+        guard savesTabs, !quitting, let store else { return }
+        var saved: [SavedTerminalTab] = tabs.compactMap { session in
+            guard let id = session.projectID else {
+                return SavedTerminalTab(project: "", directory: session.directory.path, active: selectedID == session.id)
+            }
+            guard let project = store.project(id) else { return nil }
+            return SavedTerminalTab(project: project.key, directory: session.directory.path, active: lastActive[id] == session.id)
+        }
+        saved += pendingTabs
+        guard store.settings.terminalTabs != saved else { return }
+        store.settings.terminalTabs = saved
+        store.settings.save()
     }
 
     /// Opens a new tab in the project and gives it the keyboard (unless `takeFocus` is false).
@@ -747,11 +914,15 @@ final class TerminalManager {
         add(projectID: nil, directory: URL(fileURLWithPath: NSHomeDirectory()), start: nil, takeFocus: takeFocus)
     }
 
+    @discardableResult
     private func add(projectID: UUID?, directory: URL, start: TerminalStart?, takeFocus: Bool) -> TerminalSession? {
         guard AppEnvironment.hasTerminal else { return nil }
+        // The project's tabs from last time come first, as they were (#88).
+        if let projectID, let project = store?.project(projectID) { restoreTabs(for: project) }
         let session = TerminalSession(projectID: projectID, directory: directory,
                                       fontSize: store?.settings.terminalFontSize ?? 12,
-                                      fontFamily: store?.settings.terminalFontFamily, start: start)
+                                      fontFamily: store?.settings.terminalFontFamily, start: start,
+                                      shell: store?.settings.terminalShell)
         session.manager = self
         sessions.append(session)
         isVisible = true
@@ -822,6 +993,7 @@ final class TerminalManager {
             restore(animated: true)
             return
         }
+        restoreTabs(for: project)
         let wasVisible = isVisible
         if shown(in: project) == nil { open(in: project, takeFocus: false) }
         if let shown = shown(in: project) { selectedID = shown.id }
@@ -891,6 +1063,7 @@ final class TerminalManager {
 
     /// Types `text` into the project's active terminal without running it.
     func type(_ text: String, in project: Project) {
+        restoreTabs(for: project)
         guard let session = active(for: project) ?? open(in: project) else { return }
         isVisible = true
         // A terminal that has not started yet has nothing to read the text; wait for its shell.
@@ -955,6 +1128,7 @@ final class TerminalManager {
     }
 
     func removeAll(for project: Project) {
+        pendingTabs.removeAll { $0.project == project.key }
         for session in sessions(for: project) {
             session.terminate()
             sessions.removeAll { $0.id == session.id }
@@ -971,6 +1145,9 @@ final class TerminalManager {
     var busySessions: [TerminalSession] { sessions.filter(\.hasForegroundJob) }
 
     func terminateAll() {
+        // What is open now is what opens next time (#88); the shells ending after this don't change it.
+        saveTabs()
+        quitting = true
         sessions.forEach { $0.terminate() }
     }
 

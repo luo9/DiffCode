@@ -8,12 +8,12 @@ use super::components::{self, ListView, ViewState};
 use super::project_panel::{draw_change_row, labels_and_subject, CopiedText, RowClicks};
 use crate::app::change_tree;
 use crate::app::git_graph::{BranchRow, BranchRowKind, SEARCH_LIMIT};
-use crate::app::{ids, App, MenuItem, PlatformRequest};
+use crate::app::{ids, App, MenuItem, PlatformRequest, Popup};
 use crate::core::git::LogAuthor;
 use crate::core::history::{GitRef, GraphRow, RefKind, RefLabel, Span};
 use crate::core::lang::l;
 use crate::core::lf;
-use crate::core::util::{date_time_text, relative_text};
+use crate::core::util::{branch_exact_text, branch_relative_text, date_time_text, relative_text};
 use crate::geom::{Color, Point, Rect};
 use crate::icons::Icon;
 use crate::input::{Event, Key};
@@ -35,7 +35,7 @@ fn search_id() -> Id {
 
 /// The branch list's width (unscaled): the least it is dragged to, and what it has until it is.
 pub const LEAST_BRANCHES: f32 = 140.0;
-pub const USUAL_BRANCHES: f32 = 230.0;
+pub const USUAL_BRANCHES: f32 = 270.0;
 /// What the commit graph keeps beside the branch list, at the least (unscaled).
 const LEAST_GRAPH: f32 = 520.0;
 /// The commit details' width (unscaled, #77): the least they are dragged to, and what they have until they are.
@@ -89,7 +89,9 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
     ui.with_layer(layer::POPUP, |ui| {
         let window = ui.bounds();
         ui.fill(window, Color::BLACK.alpha(0.06));
-        if ui.block(Id::new("graph-back"), window).pressed {
+        // Under a question (#84) it only shows: the question has the keyboard and the mouse.
+        let active = app.popup == Some(Popup::GitGraph);
+        if ui.block(Id::new("graph-back"), window).pressed && active {
             app.dismiss_popup(true);
             return;
         }
@@ -103,14 +105,16 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         // Escape closes from anywhere inside; a filter or the search clears itself first.
         let clears = (ui.has_focus(filter_id()) && !app.git_graph.branch_filter.text.is_empty())
             || (ui.has_focus(search_id()) && !app.git_graph.query.text.is_empty());
-        if ui.key().is_some_and(|(k, m)| k == Key::Escape && m.none()) && !clears {
+        if active && ui.key().is_some_and(|(k, m)| k == Key::Escape && m.none()) && !clears {
             ui.consume();
             app.dismiss_popup(true);
             return;
         }
 
-        let footer_h = t.s(34.0);
-        let body = Rect::new(rect.x, rect.y, rect.w, rect.h - footer_h - 1.0);
+        // The actions along the top (#84), the lists below.
+        let bar_h = t.s(34.0);
+        let bar = Rect::new(rect.x, rect.y, rect.w, bar_h);
+        let body = Rect::new(rect.x, bar.bottom() + 1.0, rect.w, rect.h - bar_h - 1.0);
         // The branch list as dragged (widths here are unscaled), the graph beside it, the commit details on the right
         // (#77) as dragged.
         let panel = rect.w / t.scale.max(0.5);
@@ -169,8 +173,8 @@ pub fn git_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut 
         if ended {
             app.settings.save();
         }
-        ui.hline(rect.x, body.bottom(), rect.w, t.hairline);
-        footer(app, ui, Rect::new(rect.x, body.bottom() + 1.0, rect.w, footer_h));
+        ui.hline(rect.x, bar.bottom(), rect.w, t.hairline);
+        toolbar(app, ui, bar);
     });
 }
 
@@ -207,9 +211,11 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     let view = ListView::new(list_id, area, t.s(26.0), &row_ids, selected.as_deref()).selectable(&selectable).multi(&picked);
     // Local branches no remote has yet (#82).
     let never: Vec<bool> = rows.iter().map(|r| app.is_never_pushed(r)).collect();
-    let result = components::list(ui, mem, view, |ui, i, r, _, _| branch_row(ui, &rows[i], r, never[i]));
+    let favorites: Vec<bool> = rows.iter().map(|r| match &r.kind { BranchRowKind::Ref(reference) => app.git_graph.is_favorite(reference), _ => false }).collect();
+    let show_date = rect.w >= t.s(210.0);
+    let result = components::list(ui, mem, view, |ui, i, r, _, _| branch_row(ui, &rows[i], r, never[i], favorites[i], show_date));
     app.git_graph.branch_scroll = vs.list(Id::new("graph-branches-memory")).scroll;
-    branch_tip(ui, vs, area, &rows, &never);
+    branch_tip(ui, vs, area, &rows, &never, &favorites);
 
     if let Some(Some(id)) = &result.select {
         if let Some(row) = rows.iter().find(|r| &r.id == id) {
@@ -237,6 +243,12 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
         }
     }
     if let Some((key, mods, _)) = result.key {
+        if key == Key::Space && mods.none() {
+            if let Some(row) = rows.iter().find(|r| Some(&r.id) == app.git_graph.selected_branch_id.as_ref()) {
+                if let BranchRowKind::Ref(reference) = &row.kind { app.toggle_graph_favorite(reference); }
+            }
+            ui.consume();
+        }
         if (key == Key::Tab || key == Key::Right) && mods.none() {
             ui.consume();
             ui.focus(ids::graph());
@@ -244,9 +256,11 @@ fn branch_list(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dy
     }
 }
 
-fn branch_row(ui: &mut Ui, row: &BranchRow, rect: Rect, never_pushed: bool) {
+fn branch_row(ui: &mut Ui, row: &BranchRow, rect: Rect, never_pushed: bool, favorite: bool, show_date: bool) {
     let t = ui.theme;
     let r = rect.inset_xy(t.s(12.0), 0.0);
+    let indent = t.s(row.depth as f32 * 16.0);
+    let r = Rect::new(r.x + indent, r.y, (r.w - indent).max(0.0), r.h);
     let cy = r.center().y;
     match &row.kind {
         BranchRowKind::Section { title, count, expanded, .. } => {
@@ -260,6 +274,15 @@ fn branch_row(ui: &mut Ui, row: &BranchRow, rect: Rect, never_pushed: bool) {
             ui.label_with(Rect::new(x, r.y, w + 1.0, r.h), &upper, font, t.text3, Align::Left, Overflow::Clip);
             ui.label(Rect::new(x + w + t.s(6.0), r.y, t.s(40.0), r.h), &count.to_string(), t.font(10.5), t.text3);
         }
+        BranchRowKind::Group { title, count, expanded, .. } => {
+            let arrow = if *expanded { Icon::ChevronDown } else { Icon::ChevronRight };
+            ui.icon(arrow, Rect::new(r.x, cy - t.s(4.0), t.s(8.0), t.s(8.0)), t.text3);
+            ui.icon(if *expanded { Icon::FolderOpen } else { Icon::Folder }, Rect::new(r.x + t.s(16.0), cy - t.s(6.0), t.s(12.0), t.s(12.0)), t.text3);
+            let count = count.to_string();
+            let w = ui.text_width(&count, t.font(10.5)).ceil();
+            ui.label_with(Rect::new(r.x + t.s(34.0), r.y, (r.w - t.s(40.0) - w).max(0.0), r.h), title, t.font(12.5), t.text3, Align::Left, Overflow::EllipsisMiddle);
+            ui.label(Rect::new(r.right() - w, r.y, w + 1.0, r.h), &count, t.font(10.5), t.text3);
+        }
         BranchRowKind::Scope { title, icon, .. } => {
             let s = t.s(13.0);
             ui.icon(*icon, Rect::new(r.x + t.s(1.5), cy - s / 2.0, s, s), t.text2);
@@ -272,6 +295,20 @@ fn branch_row(ui: &mut Ui, row: &BranchRow, rect: Rect, never_pushed: bool) {
             let (icon, color) = ref_icon(ui, gr);
             ui.icon(icon, Rect::new(x0 + t.s(2.0), cy - s / 2.0, s, s), color);
             let mut right = r.right();
+            if show_date {
+                let relative = branch_relative_text(gr.date);
+                if !relative.is_empty() {
+                    let df = t.font(10.5);
+                    let dw = ui.text_width(&relative, df).ceil();
+                    ui.label_with(Rect::new(right - dw, r.y, dw + 1.0, r.h), &relative, df, t.text3, Align::Left, Overflow::Clip);
+                    right -= dw + t.s(6.0);
+                }
+            }
+            if favorite {
+                let size = t.s(11.0);
+                ui.icon(Icon::Star, Rect::new(right - size, cy - size / 2.0, size, size), t.text2);
+                right -= size + t.s(6.0);
+            }
             if gr.upstream_gone {
                 let gs = t.s(11.0);
                 // A cloud struck through: the upstream is gone.
@@ -292,7 +329,12 @@ fn branch_row(ui: &mut Ui, row: &BranchRow, rect: Rect, never_pushed: bool) {
             }
             let x = x0 + t.s(22.0);
             let font = t.font_w(12.5, if gr.is_head { Weight::Semibold } else { Weight::Regular });
-            ui.label_with(Rect::new(x, r.y, (right - x - t.s(4.0)).max(0.0), r.h), &gr.short_name, font, t.text, Align::Left, Overflow::EllipsisMiddle);
+            let label = if row.full_name {
+                gr.name.strip_prefix("refs/heads/").unwrap_or(&gr.short_name)
+            } else {
+                gr.short_name.rsplit('/').next().unwrap_or(&gr.short_name)
+            };
+            ui.label_with(Rect::new(x, r.y, (right - x - t.s(4.0)).max(0.0), r.h), label, font, t.text, Align::Left, Overflow::EllipsisMiddle);
         }
     }
 }
@@ -310,10 +352,20 @@ fn ref_icon(ui: &Ui, r: &GitRef) -> (Icon, Color) {
     (icon, t.text3)
 }
 
-fn branch_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, rows: &[BranchRow], never: &[bool]) {
+fn branch_tip(ui: &mut Ui, vs: &mut ViewState, area: Rect, rows: &[BranchRow], never: &[bool], favorites: &[bool]) {
     let Some((i, rect)) = hovered_row(ui, vs, area, Id::new("graph-branches-memory"), rows.len(), ui.theme.s(26.0)) else { return };
     let BranchRowKind::Ref(r) = &rows[i].kind else { return };
     let mut lines = vec![r.short_name.clone()];
+    let exact = branch_exact_text(r.date);
+    if !exact.is_empty() {
+        let relative = branch_relative_text(r.date);
+        lines.push(if relative.is_empty() {
+            lf!("Updated {exact}", "更新于 {exact}")
+        } else {
+            lf!("Updated {exact} ({relative})", "更新于 {exact}（{relative}）")
+        });
+    }
+    lines.push(if favorites[i] { l("Favorite · Space or right-click to remove", "已收藏 · 按空格或右键取消") } else { l("Space or right-click to add to favorites", "按空格或右键添加到收藏") });
     if let Some(up) = &r.upstream {
         lines.push(if r.upstream_gone { lf!("Upstream {up} is gone", "上游 {up} 已不存在") } else { lf!("Tracking {up}", "跟踪 {up}") });
     }
@@ -425,7 +477,8 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
         return;
     };
     let loaded = g.details.as_ref().filter(|d| d.hash == commit.hash);
-    let message = loaded.map_or(commit.subject.clone(), |d| d.message.trim_end().to_string());
+    let raw = loaded.map_or_else(|| commit.subject.clone(), |d| d.message.trim_end().to_string());
+    let message = crate::commit_emoji::display(&raw);
     let files = loaded.map(|d| d.files.clone());
 
     // The message, laid out to the pane's width; then who, when, the hash, and what a merge joined.
@@ -487,7 +540,7 @@ fn details_pane(app: &mut App, vs: &mut ViewState, ui: &mut Ui, rect: Rect) {
     }
     if hit.secondary {
         let selected = field.text[field.selection()].to_string();
-        let all = field.text.clone();
+        let all = raw;
         let mut items = Vec::new();
         if !selected.is_empty() {
             items.push(MenuItem::new(l("Copy", "复制"), move |app| app.requests.push(PlatformRequest::Copy(selected.clone()))));
@@ -689,7 +742,7 @@ fn commit_graph(app: &mut App, vs: &mut ViewState, ui: &mut Ui, area: Rect) {
     }
 }
 
-fn lanes_width(ui: &Ui, lanes: usize) -> f32 {
+pub fn lanes_width(ui: &Ui, lanes: usize) -> f32 {
     lanes as f32 * ui.theme.s(14.0) + 6.0
 }
 
@@ -699,6 +752,12 @@ fn lanes_width(ui: &Ui, lanes: usize) -> f32 {
 fn shown_lanes(needed: usize, width: f32, lane: f32) -> usize {
     let fit = ((width / 3.0 - 6.0) / lane).floor().max(0.0) as usize;
     needed.min(fit.max(12)).max(1)
+}
+
+/// The same for the Log's list (#94), narrower than the graph: what fits in a quarter of it, and at least 2.
+pub fn log_lanes(needed: usize, width: f32, lane: f32) -> usize {
+    let fit = ((width / 4.0 - 6.0) / lane).floor().max(0.0) as usize;
+    needed.min(fit.max(2)).max(1)
 }
 
 /// Draws a commit's row. `unpushed`: on no remote yet (#82); `avatar`: the author's picture, or None for the letter,
@@ -735,12 +794,13 @@ fn graph_row(ui: &mut Ui, row: &GraphRow, lanes: usize, rect: Rect, date: &str, 
     let x = lanes_rect.right() + t.s(8.0);
     let chips = labels_and_subject(ui, &commit.refs, &commit.subject, Rect::new(x, rect.y, (right - x).max(0.0), rect.h), t.s(8.0));
 
-    ui.clipped(lanes_rect, |ui| draw_lanes(ui, row, lanes_rect.x, rect));
+    ui.clipped(lanes_rect, |ui| draw_lanes(ui, row, lanes_rect.x, rect, ui.theme.elevated));
     chips
 }
 
-/// One row's slice of the graph. Rows are drawn independently; their lines meet at the row edges.
-fn draw_lanes(ui: &mut Ui, row: &GraphRow, inset: f32, rect: Rect) {
+/// One row's slice of the graph. Rows are drawn independently; their lines meet at the row edges. `background`: what
+/// the row is drawn on, which hollow dots are filled with.
+pub fn draw_lanes(ui: &mut Ui, row: &GraphRow, inset: f32, rect: Rect, background: Color) {
     let t = ui.theme;
     let lane = t.s(14.0);
     let x = |i: u16| inset + 3.0 + lane * (i as f32 + 0.5);
@@ -779,7 +839,6 @@ fn draw_lanes(ui: &mut Ui, row: &GraphRow, inset: f32, rect: Rect) {
 
     let center = Point::new(x(row.column), mid);
     let color = t.lane(row.color);
-    let background = t.elevated;
     let is_head = row.commit.refs.iter().any(|r| r == "HEAD" || r.starts_with("HEAD -> "));
     if is_head {
         // The checked-out commit: a ring around the dot.
@@ -796,33 +855,20 @@ fn draw_lanes(ui: &mut Ui, row: &GraphRow, inset: f32, rect: Rect) {
 
 // MARK: - Footer
 
-fn footer(app: &mut App, ui: &mut Ui, rect: Rect) {
+/// Along the top (#84), as in other Git apps: Maximize, then Fetch, Pull and Push (or what is running), what the graph
+/// shows, and on the right, while there is room, the keys that work in it.
+fn toolbar(app: &mut App, ui: &mut Ui, rect: Rect) {
     let t = ui.theme;
     let cy = rect.center().y;
-    let mut x = rect.x + t.s(14.0);
-    for (keys, text) in [
-        ("↑↓", l("Select", "选择")),
-        ("Enter", l("Show in Log", "在历史中查看")),
-        ("Tab", l("Branches ⇄ commits", "分支 ⇄ 提交")),
-        ("Esc", l("Close", "关闭")),
-    ] {
-        let caps = components::key_caps(ui, x, cy, keys, 10.0);
-        let f = t.font(11.0);
-        let w = ui.text_width(&text, f).ceil();
-        ui.label_with(Rect::new(caps.right() + t.s(4.0), rect.y, w + 1.0, rect.h), &text, f, t.text3, Align::Left, Overflow::Clip);
-        x = caps.right() + t.s(4.0) + w + t.s(14.0);
-    }
-
-    // From the right: Maximize, then Fetch, Pull and Push (or what is running), the summary, the spinner.
     let s = t.s(24.0);
-    let button = Rect::new(rect.right() - t.s(8.0) - s, cy - s / 2.0, s, s);
+    let button = Rect::new(rect.x + t.s(8.0), cy - s / 2.0, s, s);
     let (icon, tip) = if app.settings.git_graph_maximized { (Icon::ArrowMinimize, l("Restore", "还原")) } else { (Icon::ArrowMaximize, l("Maximize", "最大化")) };
     if icon_button(ui, Id::new("graph-maximize"), button, icon, &tip, true, false).clicked {
         app.toggle_git_graph_maximized();
     }
-    let mut right = button.x - t.s(4.0);
-    ui.vline(right, cy - t.s(8.0), t.s(16.0), t.hairline);
-    right -= t.s(8.0);
+    let mut x = button.right() + t.s(4.0);
+    ui.vline(x, cy - t.s(8.0), t.s(16.0), t.hairline);
+    x += t.s(8.0);
     let current = app.selected.filter(|id| Some(*id) == app.git_graph.project);
     if let Some(id) = current {
         let (activity, cancellable, ahead, behind) = match app.project(id) {
@@ -830,33 +876,48 @@ fn footer(app: &mut App, ui: &mut Ui, rect: Rect) {
             None => (None, false, 0, 0),
         };
         if let Some(activity) = activity {
-            if cancellable && footer_button(ui, Id::new("graph-stop"), &mut right, cy, Icon::Dismiss, &l("Stop", "停止"), &l("Stop it", "停止")) {
-                app.cancel_activity(id);
-            }
+            components::spinner(ui, Point::new(x + t.s(6.0), cy), t.s(5.5), t.text3);
+            x += t.s(16.0);
             let f = t.font(11.5);
             let w = ui.text_width(&activity, f).ceil().min(t.s(220.0));
-            ui.label_with(Rect::new(right - w, rect.y, w + 1.0, rect.h), &activity, f, t.text2, Align::Left, Overflow::Ellipsis);
-            right -= w + t.s(6.0);
-            components::spinner(ui, Point::new(right - t.s(6.0), cy), t.s(5.5), t.text3);
-            right -= t.s(16.0);
+            ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &activity, f, t.text2, Align::Left, Overflow::Ellipsis);
+            x += w + t.s(6.0);
+            if cancellable && bar_button(ui, Id::new("graph-stop"), &mut x, cy, Icon::Dismiss, &l("Stop", "停止"), &l("Stop it", "停止")) {
+                app.cancel_activity(id);
+            }
         } else {
+            if bar_button(ui, Id::new("graph-fetch"), &mut x, cy, Icon::ArrowClockwise, &l("Fetch", "获取"), &l("Fetch every remote’s branches", "获取所有远程的分支")) {
+                app.fetch();
+            }
+            // A local branch picked in the list is the one pulled, without a checkout (#84).
+            let target = app.graph_pull_target();
+            let (pull, pull_tip) = match &target {
+                Some(r) => {
+                    let (name, upstream) = (r.short_name.as_str(), r.upstream.as_deref().unwrap_or_default());
+                    let count = r.behind;
+                    let title = if count > 0 { lf!("Pull {name} {count}", "拉取 {name} {count}") } else { lf!("Pull {name}", "拉取 {name}") };
+                    (title, lf!("Bring {name} up to {upstream}, without checking it out", "把 {name} 更新到 {upstream}，不用检出"))
+                }
+                None => (
+                    if behind > 0 { lf!("Pull {behind}", "拉取 {behind}") } else { l("Pull", "拉取") },
+                    l("Update the branch from its upstream", "从上游更新当前分支"),
+                ),
+            };
+            if bar_button(ui, Id::new("graph-pull"), &mut x, cy, Icon::ArrowDown, &pull, &pull_tip) {
+                match target {
+                    Some(r) => app.update_branch(r, id),
+                    None => app.pull(),
+                }
+            }
             let push = if ahead > 0 { lf!("Push {ahead}", "推送 {ahead}") } else { l("Push", "推送") };
-            if footer_button(ui, Id::new("graph-push"), &mut right, cy, Icon::ArrowUp, &push, &l("Push the branch (Ctrl+Shift+K)", "推送当前分支 (Ctrl+Shift+K)")) {
-                app.dismiss_popup(false);
+            if bar_button(ui, Id::new("graph-push"), &mut x, cy, Icon::ArrowUp, &push, &l("Push the branch (Ctrl+Shift+K)", "推送当前分支 (Ctrl+Shift+K)")) {
+                // The push's list of commits comes up over the graph, which stays (#84).
                 app.push();
                 return;
             }
-            let pull = if behind > 0 { lf!("Pull {behind}", "拉取 {behind}") } else { l("Pull", "拉取") };
-            if footer_button(ui, Id::new("graph-pull"), &mut right, cy, Icon::ArrowDown, &pull, &l("Update the branch from its upstream", "从上游更新当前分支")) {
-                app.pull();
-            }
-            if footer_button(ui, Id::new("graph-fetch"), &mut right, cy, Icon::ArrowClockwise, &l("Fetch", "获取"), &l("Fetch every remote’s branches", "获取所有远程的分支")) {
-                app.fetch();
-            }
         }
-        right -= t.s(4.0);
-        ui.vline(right, cy - t.s(8.0), t.s(16.0), t.hairline);
-        right -= t.s(8.0);
+        ui.vline(x, cy - t.s(8.0), t.s(16.0), t.hairline);
+        x += t.s(8.0);
     }
     let g = &app.git_graph;
     let scope = g.scope_title();
@@ -878,25 +939,46 @@ fn footer(app: &mut App, ui: &mut Ui, rect: Rect) {
         let count = if g.has_more { format!("{n}+") } else { n.to_string() };
         lf!("{scope} · {count} commits", "{scope} · {count} 个提交")
     };
+    let loading = g.is_loading;
+
+    // The keys, right-aligned, only when the summary still fits beside them.
+    let hints = [
+        ("↑↓", l("Select", "选择")),
+        ("Enter", l("Show in Log", "在历史中查看")),
+        ("Tab", l("Branches ⇄ commits", "分支 ⇄ 提交")),
+        ("Esc", l("Close", "关闭")),
+    ];
     let f = t.font(11.0);
-    let left_edge = x;
-    let w = ui.text_width(&summary, f).ceil().min((right - left_edge).max(0.0));
-    ui.label_with(Rect::new(right - w, rect.y, w + 1.0, rect.h), &summary, f, t.text3, Align::Left, Overflow::Ellipsis);
-    right -= w + t.s(8.0);
-    if g.is_loading && right - left_edge > t.s(16.0) {
-        components::spinner(ui, Point::new(right - t.s(6.0), cy), t.s(5.5), t.text3);
+    let widths: Vec<(f32, f32)> = hints.iter().map(|(keys, text)| (components::key_caps_width(ui, keys, 10.0), ui.text_width(text, f).ceil())).collect();
+    let hints_w: f32 = widths.iter().map(|(c, w)| c + t.s(4.0) + w).sum::<f32>() + t.s(14.0) * (hints.len() as f32 - 1.0);
+    let summary_w = ui.text_width(&summary, f).ceil();
+    let right = rect.right() - t.s(14.0);
+    let mut summary_right = right;
+    if x + summary_w + t.s(24.0) + hints_w <= right {
+        let mut hx = right - hints_w;
+        summary_right = hx - t.s(16.0);
+        for ((keys, text), (_, w)) in hints.iter().zip(&widths) {
+            let caps = components::key_caps(ui, hx, cy, keys, 10.0);
+            ui.label_with(Rect::new(caps.right() + t.s(4.0), rect.y, w + 1.0, rect.h), text, f, t.text3, Align::Left, Overflow::Clip);
+            hx = caps.right() + t.s(4.0) + w + t.s(14.0);
+        }
+    }
+    let w = summary_w.min((summary_right - x).max(0.0));
+    ui.label_with(Rect::new(x, rect.y, w + 1.0, rect.h), &summary, f, t.text3, Align::Left, Overflow::Ellipsis);
+    if loading && summary_right - (x + w) > t.s(16.0) {
+        components::spinner(ui, Point::new(x + w + t.s(12.0), cy), t.s(5.5), t.text3);
     }
 }
 
-/// A small text button in the footer, laid out right to left. Returns whether it was clicked.
-fn footer_button(ui: &mut Ui, id: Id, right: &mut f32, cy: f32, icon: Icon, title: &str, tip: &str) -> bool {
+/// A small text button in the toolbar, laid out left to right. Returns whether it was clicked.
+fn bar_button(ui: &mut Ui, id: Id, x: &mut f32, cy: f32, icon: Icon, title: &str, tip: &str) -> bool {
     let t = ui.theme;
     let f = t.font_w(11.5, Weight::Medium);
     let tw = ui.text_width(title, f).ceil();
     let is = t.s(10.0);
     let w = t.s(7.0) + is + t.s(4.0) + tw + t.s(7.0);
-    let r = Rect::new(*right - w, cy - t.s(11.0), w, t.s(22.0));
-    *right -= w + t.s(4.0);
+    let r = Rect::new(*x, cy - t.s(11.0), w, t.s(22.0));
+    *x += w + t.s(4.0);
     let hit = ui.interact(id, r);
     if hit.hovered {
         ui.round(r, t.s(5.0), t.hover);
@@ -943,6 +1025,10 @@ mod tests {
         // Room for 16 lanes in a third of the width.
         let width = 3.0 * (6.0 + 16.0 * 14.0) + 1.0;
         assert_eq!(shown_lanes(5, width, 14.0), 5);
+        // The Log's list keeps them to a quarter of it (#94), but always shows 2.
+        assert_eq!(log_lanes(1, 300.0, 14.0), 1);
+        assert_eq!(log_lanes(9, 300.0, 14.0), 4);
+        assert_eq!(log_lanes(9, 100.0, 14.0), 2);
         assert_eq!(shown_lanes(30, width, 14.0), 16);
         // Never fewer than 12, however narrow; never more than there are.
         assert_eq!(shown_lanes(30, 200.0, 14.0), 12);

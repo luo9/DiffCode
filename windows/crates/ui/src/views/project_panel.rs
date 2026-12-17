@@ -12,7 +12,7 @@ use crate::app::settings::AuthorAvatars;
 use crate::app::{ids, App, MenuItem, PlatformRequest};
 use crate::canvas::Inclusion;
 use crate::core::git::{ChangeKind, Commit, FileChange, IndexShare, LogAuthor};
-use crate::core::history::{GitRef, RefKind, RefLabel, RefLabelKind};
+use crate::core::history::{GitRef, GraphRow, RefKind, RefLabel, RefLabelKind};
 use crate::core::history_edits::StashEntry;
 use crate::core::lang::l;
 use crate::core::lf;
@@ -1356,15 +1356,17 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
     }
     let Some(p) = app.project(id) else { return };
     if let Some(range) = p.log_range.clone() {
-        // The Log lists one side of a comparison (#37): which, the two sides to switch between, ✕ back to HEAD's.
-        let bar = area.take_top(t.s(62.0)).inset_by(t.s(8.0), t.s(6.0), t.s(8.0), 0.0);
+        // The Log lists one side of a comparison (#37): which, the two sides to switch between, ✕ back to HEAD's. What a
+        // push sends (#96) has no sides to switch between.
+        let pills = app.project(id).and_then(|p| Some((p.comparison_sides()?, p.compare_counts?))).filter(|_| range.heading.is_none());
+        let bar = area.take_top(t.s(if pills.is_some() { 62.0 } else { 34.0 })).inset_by(t.s(8.0), t.s(6.0), t.s(8.0), 0.0);
         ui.round(bar, t.s(8.0), t.selection);
         let s = t.s(11.0);
         let x = bar.x + t.s(10.0);
         ui.icon(Icon::ArrowSwap, Rect::new(x, bar.y + t.s(8.0), s, s), t.accent);
         let close = Rect::new(bar.right() - t.s(24.0), bar.y + t.s(5.0), t.s(16.0), t.s(16.0));
         let (inc, exc) = (&range.include_title, &range.exclude_title);
-        let headline = lf!("Commits only on {inc}, not on {exc}", "只在 {inc} 上、不在 {exc} 上的提交");
+        let headline = range.heading.clone().unwrap_or_else(|| lf!("Commits only on {inc}, not on {exc}", "只在 {inc} 上、不在 {exc} 上的提交"));
         let tx = x + s + t.s(6.0);
         ui.label_with(Rect::new(tx, bar.y + t.s(4.0), (close.x - t.s(4.0) - tx).max(0.0), t.s(18.0)), &headline, t.font_w(11.5, Weight::Medium), t.accent, Align::Left, Overflow::EllipsisMiddle);
         let c = ui.interact(Id::new("range-close"), close);
@@ -1377,7 +1379,6 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
             app.end_comparison_commits(id);
             return;
         }
-        let pills = app.project(id).and_then(|p| Some((p.comparison_sides()?, p.compare_counts?)));
         if let Some((sides, counts)) = pills {
             let row = Rect::new(x, bar.y + t.s(28.0), bar.w - t.s(20.0), t.s(22.0));
             if let Some(newer) = count_pills(ui, "range-pill", row, &sides, counts, Some(range.newer_side)) {
@@ -1461,10 +1462,16 @@ fn log_panel(app: &mut App, vs: &mut ViewState, ui: &mut Ui, platform: &mut dyn 
     let list_id = ids::list();
     let view = ListView::new(list_id, area, row_h, &row_ids, selected.as_deref()).multi(&multi);
     let (unpushed, on_github, avatars) = (p.unpushed.clone(), p.on_github, app.settings.author_avatars);
-    let result = components::list(ui, vs.list(list_id.with(("log", id))), view, |ui, i, r, _, _| {
+    // The lines between the commits (#94), when the Log lists commits that join up.
+    let graph = app.project_mut(id).and_then(|p| p.log_graph()).filter(|g| g.len() == commits.len());
+    let lanes = graph.as_ref().map(|g| super::git_graph::log_lanes(g.iter().map(|r| r.width as usize).max().unwrap_or(1), area.w, t.s(14.0)));
+    let result = components::list(ui, vs.list(list_id.with(("log", id))), view, |ui, i, r, selected, focused| {
         let commit = &commits[i];
         let avatar = (avatars != AuthorAvatars::Off).then(|| app.author_picture(&commit.email, on_github));
-        commit_row(ui, commit, r, unpushed.contains(&commit.hash), avatar);
+        // A hollow dot is filled with what the row is drawn on.
+        let under = if selected && focused { t.selection.over(t.panel) } else if selected { t.hover.over(t.panel) } else { t.panel };
+        let lines = graph.as_ref().zip(lanes).map(|(g, n)| (&g[i], n, under));
+        commit_row(ui, commit, r, unpushed.contains(&commit.hash), avatar, lines);
     });
     // The whole message, who and when, on a card (#55).
     if let Some((i, rect)) = super::git_graph::hovered_row(ui, vs, area, list_id.with(("log", id)), commits.len(), row_h) {
@@ -1616,9 +1623,15 @@ fn message_divider(app: &mut App, ui: &mut Ui, rect: Rect, line_y: f32, shown: f
 
 /// A commit of the Log: its labels and subject, then who, when and its hash. `unpushed`: on no remote yet (#82);
 /// `avatar`: the author's picture, or None for the letter, when Settings shows one.
-fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect, unpushed: bool, avatar: Option<Option<ImageSource>>) {
+/// `graph`: the row's slice of the lines between the commits (#94), how many lanes show, and what the row is drawn on.
+fn commit_row(ui: &mut Ui, commit: &Commit, rect: Rect, unpushed: bool, avatar: Option<Option<ImageSource>>, graph: Option<(&GraphRow, usize, Color)>) {
     let t = ui.theme;
     let mut x0 = rect.x + t.s(14.0);
+    if let Some((row, lanes, under)) = graph {
+        let lanes_rect = Rect::new(rect.x + t.s(6.0), rect.y, super::git_graph::lanes_width(ui, lanes), rect.h);
+        ui.clipped(lanes_rect, |ui| super::git_graph::draw_lanes(ui, row, lanes_rect.x, rect, under));
+        x0 = lanes_rect.right() + t.s(4.0);
+    }
     let right = rect.right() - t.s(14.0);
     let line1 = Rect::new(x0, rect.y + t.s(5.0), right - x0, t.s(18.0));
     labels_and_subject(ui, &commit.refs, &commit.subject, line1, t.s(5.0));
@@ -1654,6 +1667,8 @@ pub fn labels_and_subject(ui: &mut Ui, refs: &[String], subject: &str, line: Rec
     let t = ui.theme;
     let font = t.font(12.5);
     let mut x = line.x;
+    let subject = crate::commit_emoji::display(subject);
+    let subject = subject.as_ref();
     let mut chips = Vec::new();
     if !refs.is_empty() {
         let kept = ui.text_width(subject, font).ceil().min(line.w / 2.0);
@@ -1782,7 +1797,8 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         let max_w = (area.w - t.s(28.0)).max(10.0);
         style.max_width = Some(max_w);
         style.overflow = Overflow::Wrap;
-        let layout = ui.text_layout(message.trim_end(), style);
+        let shown = crate::commit_emoji::display(message.trim_end());
+        let layout = ui.text_layout(&shown, style);
         let text_h = layout.size().h;
         // The whole message. A short one takes the room it needs. A long one gets what the files below leave, but
         // half the panel at least, and scrolls there, fading at the foot so that it shows there is more. So many
@@ -1808,7 +1824,6 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         // The message is text to select and copy from (#65): drawn by a read-only field, laid out as above, the whole
         // of it at its scrolled place so that the field itself never scrolls.
         let field_id = Id::new("commit-message-text").with(id);
-        let shown = message.trim_end().to_string();
         let mut field = app.project_mut(id).map(|p| std::mem::take(&mut p.commit_message_view)).unwrap_or_default();
         (field.multiline, field.read_only) = (true, true);
         if field.text != shown {
@@ -1840,7 +1855,7 @@ fn commit_detail(app: &mut App, vs: &mut ViewState, ui: &mut Ui, id: ProjectId, 
         }
         if hit.secondary {
             let selected = field.text[field.selection()].to_string();
-            let all = field.text.clone();
+            let all = message.trim_end().to_string();
             let mut items = Vec::new();
             if !selected.is_empty() {
                 items.push(MenuItem::new(l("Copy", "复制"), move |app| app.requests.push(PlatformRequest::Copy(selected.clone()))));

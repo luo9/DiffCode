@@ -51,8 +51,10 @@ struct GitGraphDropdown: View {
         let rest = width - (details.map { CGFloat($0) + 1 } ?? 0)
         let branches = Self.branchesWidth(chosen: store.settings.gitGraphBranchesWidth, panel: rest)
         VStack(spacing: 0) {
+            toolbar(model)
+            Rectangle().fill(Color.difHairline).frame(height: 1)
             HStack(spacing: 0) {
-                BranchList(model: model)
+                BranchList(model: model, width: CGFloat(branches))
                     .frame(width: branches)
                 // Dragged, the list shows more of long branch names. The width is kept; a double-click puts back the
                 // usual one.
@@ -80,42 +82,50 @@ struct GitGraphDropdown: View {
                         .frame(width: details)
                 }
             }
-            Rectangle().fill(Color.difHairline).frame(height: 1)
-            HStack(spacing: 14) {
-                hint("↑↓", L("Select", "选择"))
-                hint("↩", L("Show in Log", "在历史中查看"))
-                hint("⇥", L("Branches ⇄ commits", "分支 ⇄ 提交"))
-                hint("Esc", L("Close", "关闭"))
-                Spacer()
-                if model.isLoading { ProgressView().controlSize(.small).scaleEffect(0.6) }
-                Text(summary(model))
-                    .font(.ui(size: 11))
-                    .foregroundStyle(Color.difText3)
-                    .lineLimit(1)
-                HStack(spacing: 4) {
-                    if let project = store.currentProject, project.id == model.projectID {
-                        RemoteButtons(project: project)
-                    }
-                    let maximized = store.settings.gitGraphMaximized
-                    Rectangle().fill(Color.difHairline).frame(width: 1, height: UI.s(16)).padding(.horizontal, 4)
-                    IconButton(symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                               help: maximized ? L("Restore", "还原") : L("Maximize", "最大化"), size: 11) {
-                        store.toggleGitGraphMaximized()
-                    }
-                }
-                // The buttons first: otherwise the row shares its width out evenly and cuts their titles short
-                // while the space between the hints and the summary stays empty.
-                .layoutPriority(1)
-            }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
-            .frame(height: UI.s(34))
         }
+    }
+
+    /// Along the top (#84), as in other Git apps: Maximize, then Fetch, Pull and Push (or what is running), what the
+    /// graph shows, and on the right, while there is room, the keys that work in it.
+    private func toolbar(_ model: GitGraphModel) -> some View {
+        HStack(spacing: 4) {
+            let maximized = store.settings.gitGraphMaximized
+            IconButton(symbol: maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                       help: maximized ? L("Restore", "还原") : L("Maximize", "最大化"), size: 11) {
+                store.toggleGitGraphMaximized()
+            }
+            Rectangle().fill(Color.difHairline).frame(width: 1, height: UI.s(16)).padding(.horizontal, 4)
+            if let project = store.currentProject, project.id == model.projectID {
+                // The buttons first: otherwise the row shares its width out evenly and cuts their titles short.
+                RemoteButtons(project: project, model: model)
+                    .layoutPriority(2)
+            }
+            Text(summary(model))
+                .font(.ui(size: 11))
+                .foregroundStyle(Color.difText3)
+                .lineLimit(1)
+                .layoutPriority(1)
+            if model.isLoading { ProgressView().controlSize(.small).scaleEffect(0.6) }
+            Spacer(minLength: 16)
+            // The keys only while the summary still fits beside them.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) {
+                    hint("↑↓", L("Select", "选择"))
+                    hint("↩", L("Show in Log", "在历史中查看"))
+                    hint("⇥", L("Branches ⇄ commits", "分支 ⇄ 提交"))
+                    hint("Esc", L("Close", "关闭"))
+                }
+                Color.clear.frame(width: 0, height: 0)
+            }
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 14)
+        .frame(height: UI.s(34))
     }
 
     /// The branch list's width: the least it is dragged to, and what it has until it is.
     static var leastBranches: Double { Double(UI.s(140)) }
-    static var usualBranches: Double { Double(UI.s(230)) }
+    static var usualBranches: Double { Double(UI.s(270)) }
 
     /// The most the branch list may take of a dropdown `panel` wide: what leaves the commit graph its room.
     static func mostBranches(panel: CGFloat) -> Double {
@@ -174,14 +184,15 @@ struct GitGraphDropdown: View {
     }
 }
 
-/// Fetch, Pull and Push for the project whose graph is open; while one runs, what it is and a way to stop it.
+/// Fetch, Pull and Push for the project whose graph is open; while one runs, what it is and a way to stop it. A local
+/// branch picked in the list is the one Pull brings up to date, without a checkout (#84).
 private struct RemoteButtons: View {
     let project: Project
+    let model: GitGraphModel
     @Environment(AppStore.self) private var store
 
     var body: some View {
         HStack(spacing: 4) {
-            Rectangle().fill(Color.difHairline).frame(width: 1, height: UI.s(16)).padding(.horizontal, 4)
             if let activity = project.activity {
                 ProgressView().controlSize(.small).scaleEffect(0.6)
                 Text(activity).font(.ui(size: 11.5)).foregroundStyle(Color.difText2).lineLimit(1)
@@ -191,14 +202,24 @@ private struct RemoteButtons: View {
             } else {
                 FooterButton(symbol: "arrow.triangle.2.circlepath", title: L("Fetch", "获取"),
                              help: L("Fetch every remote’s branches", "获取所有远程的分支")) { store.fetch(in: project) }
-                FooterButton(symbol: "arrow.down", title: project.status.behind > 0 ? L("Pull \(project.status.behind)", "拉取 \(project.status.behind)") : L("Pull", "拉取"),
-                             help: L("Update the branch from its upstream", "从上游更新当前分支")) { store.pull(in: project) }
+                if let target = model.pullTarget {
+                    let name = target.shortName, upstream = target.upstream ?? ""
+                    FooterButton(symbol: "arrow.down",
+                                 title: target.behind > 0 ? L("Pull \(name) \(target.behind)", "拉取 \(name) \(target.behind)") : L("Pull \(name)", "拉取 \(name)"),
+                                 help: L("Bring \(name) up to \(upstream), without checking it out", "把 \(name) 更新到 \(upstream)，不用检出")) {
+                        store.updateBranch(target, in: project)
+                    }
+                } else {
+                    FooterButton(symbol: "arrow.down", title: project.status.behind > 0 ? L("Pull \(project.status.behind)", "拉取 \(project.status.behind)") : L("Pull", "拉取"),
+                                 help: L("Update the branch from its upstream", "从上游更新当前分支")) { store.pull(in: project) }
+                }
                 FooterButton(symbol: "arrow.up", title: project.status.ahead > 0 ? L("Push \(project.status.ahead)", "推送 \(project.status.ahead)") : L("Push", "推送"),
                              help: store.tip(L("Push the branch", "推送当前分支"), "git.push")) {
-                    store.dismissPopup(restoreFocus: false)
+                    // The push's list of commits comes up over the graph, which stays (#84).
                     store.push(in: project)
                 }
             }
+            Rectangle().fill(Color.difHairline).frame(width: 1, height: UI.s(16)).padding(.horizontal, 4)
         }
     }
 }
@@ -232,9 +253,11 @@ private struct FooterButton: View {
 
 private struct BranchList: View {
     @Bindable var model: GitGraphModel
+    var width: CGFloat
 
     var body: some View {
         let rows = model.branchRows
+        let showDate = width >= UI.s(210)
         VStack(spacing: 0) {
             FilterField(text: $model.branchFilter, placeholder: L("Filter branches", "筛选分支"))
             KeyboardList(rows: rows, selection: Binding(get: { model.selectedBranchID }, set: { id in
@@ -245,6 +268,11 @@ private struct BranchList: View {
                          focusToken: model.branchFocusToken, name: "branches", rowHeight: 26,
                          onKey: { event, _ in
                              switch event.keyCode {
+                             case 49 where event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty: // Space toggles the favorite.
+                                 if let row = rows.first(where: { $0.id == model.selectedBranchID }), case .ref(let ref) = row.kind {
+                                     model.toggleFavorite(ref)
+                                 }
+                                 return true
                              case 48, 124: // ⇥ or →: over to the commits
                                  model.focusGraph()
                                  return true
@@ -256,7 +284,7 @@ private struct BranchList: View {
                          onDoubleClick: { row in if case .ref(let ref) = row.kind { model.checkout(ref) } },
                          canSelect: { $0.isSelectable },
                          menu: { row in model.branchMenu(for: row) }) { row, _, _ in
-                BranchRowView(row: row, neverPushed: model.isNeverPushed(row))
+                BranchRowView(row: row, neverPushed: model.isNeverPushed(row), favorite: model.isFavorite(row), showDate: showDate)
             }
         }
     }
@@ -266,6 +294,8 @@ private struct BranchRowView: View {
     var row: GitGraphModel.BranchRow
     /// A local branch with no upstream whose commits no remote has (#82).
     var neverPushed = false
+    var favorite = false
+    var showDate = true
 
     var body: some View {
         HStack(spacing: 6) {
@@ -282,6 +312,16 @@ private struct BranchRowView: View {
                     .foregroundStyle(Color.difText3)
                 Text("\(count)").font(.ui(size: 10.5)).foregroundStyle(Color.difText3)
                 Spacer(minLength: 0)
+            case .group(_, let title, let count, let expanded):
+                Image(systemName: "chevron.right")
+                    .font(.ui(size: 8, weight: .bold))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .frame(width: UI.s(10))
+                Image(systemName: expanded ? "folder.fill" : "folder")
+                    .font(.ui(size: 10.5)).frame(width: UI.s(16))
+                Text(title).font(.ui(size: 12.5)).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 4)
+                Text("\(count)").font(.ui(size: 10.5))
             case .scope(_, let title, let symbol):
                 Image(systemName: symbol)
                     .font(.ui(size: 11))
@@ -295,22 +335,45 @@ private struct BranchRowView: View {
                     .font(.ui(size: 10.5, weight: ref.isHead ? .bold : .regular))
                     .foregroundStyle(ref.isHead ? Color.difAdded : Color.difText3)
                     .frame(width: UI.s(16))
-                Text(ref.shortName)
+                Text(displayName(ref))
                     .font(.ui(size: 12.5, weight: ref.isHead ? .semibold : .regular))
                     .foregroundStyle(Color.difText)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 4)
-                if ref.ahead > 0 { Text("↑\(ref.ahead)").font(.ui(size: 10.5, weight: .medium)).foregroundStyle(Color.difText2) }
-                if ref.behind > 0 { Text("↓\(ref.behind)").font(.ui(size: 10.5, weight: .medium)).foregroundStyle(Color.difText2) }
+                if favorite {
+                    Image(systemName: "star.fill").font(.ui(size: 10.5)).foregroundStyle(Color.difText2)
+                        .help(L("Favorite · Space or right-click to remove", "已收藏 · 按空格或右键取消"))
+                }
+                if ref.ahead > 0 { Text("↑\(ref.ahead)").font(.ui(size: 10.5, weight: .medium)).foregroundStyle(Color.difText2).fixedSize() }
+                if ref.behind > 0 { Text("↓\(ref.behind)").font(.ui(size: 10.5, weight: .medium)).foregroundStyle(Color.difText2).fixedSize() }
                 if ref.upstreamGone {
                     Image(systemName: "cloud.slash").font(.ui(size: 10)).foregroundStyle(Color.difText3)
                 }
                 if neverPushed { UnpushedMark() }
+                if showDate {
+                    let relative = BranchDateFormat.relative(ref.date)
+                    if !relative.isEmpty {
+                        Text(relative)
+                            .font(.ui(size: 10.5))
+                            .foregroundStyle(Color.difText3)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
             }
         }
+        .foregroundStyle(Color.difText3)
+        .padding(.leading, UI.s(Double(row.depth) * 16))
         .padding(.horizontal, 12)
         .help(help)
+    }
+
+    private func displayName(_ ref: GitRef) -> String {
+        if row.fullName {
+            return ref.name.hasPrefix("refs/heads/") ? String(ref.name.dropFirst("refs/heads/".count)) : ref.shortName
+        }
+        return ref.shortName.split(separator: "/").last.map(String.init) ?? ref.shortName
     }
 
     private func symbol(_ ref: GitRef) -> String {
@@ -325,6 +388,14 @@ private struct BranchRowView: View {
     private var help: String {
         guard case .ref(let ref) = row.kind else { return "" }
         var lines = [ref.shortName]
+        let exact = BranchDateFormat.exact(ref.date)
+        if !exact.isEmpty {
+            let relative = BranchDateFormat.relative(ref.date)
+            lines.append(relative.isEmpty ? L("Updated \(exact)", "更新于 \(exact)")
+                                          : L("Updated \(exact) (\(relative))", "更新于 \(exact)（\(relative)）"))
+        }
+        lines.append(favorite ? L("Favorite · Space or right-click to remove", "已收藏 · 按空格或右键取消")
+                              : L("Space or right-click to add to favorites", "按空格或右键添加到收藏"))
         if let upstream = ref.upstream {
             lines.append(ref.upstreamGone ? L("Upstream \(upstream) is gone", "上游 \(upstream) 已不存在") : L("Tracking \(upstream)", "跟踪 \(upstream)"))
         }
@@ -401,7 +472,7 @@ private struct CommitDetailsPane: View {
 
     private func info(_ commit: Commit, message: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(message)
+            Text(CommitEmoji.display(message))
                 .font(.ui(size: 12.5))
                 .foregroundStyle(Color.difText)
                 .textSelection(.enabled)
@@ -546,7 +617,7 @@ private struct GraphRowView: View {
             HStack(spacing: 6) {
                 LabelsAndSubject(spacing: 8) {
                     if !commit.refs.isEmpty { RefLabels(refs: commit.refs, spacing: 8) }
-                    Text(commit.subject)
+                    Text(CommitEmoji.display(commit.subject))
                         .font(.ui(size: 12.5))
                         .foregroundStyle(Color.difText)
                         .lineLimit(1)
@@ -608,6 +679,8 @@ struct GraphLanes: NSViewRepresentable {
     weak var model: GitGraphModel?
     /// The row's labels and where they are in it.
     var chips: [Chip] = []
+    /// What hollow dots are filled with: what the row is drawn on.
+    var fill: NSColor?
 
     struct Chip: Equatable {
         var labels: [RefLabel]
@@ -654,6 +727,9 @@ struct GraphLanes: NSViewRepresentable {
         }
         weak var model: GitGraphModel?
         var chips: [Chip] = []
+        var fill: NSColor? {
+            didSet { if fill != oldValue { needsDisplay = true } }
+        }
         private var drawnSize: CGSize = .zero
 
         override init(frame: NSRect) {
@@ -671,7 +747,8 @@ struct GraphLanes: NSViewRepresentable {
         /// `label(under:)` asks, a point on a label stops here too.
         override func hitTest(_ point: NSPoint) -> NSView? {
             if Self.probing { return chip(at: convert(point, from: superview)) != nil ? super.hitTest(point) : nil }
-            guard let event = NSApp.currentEvent else { return nil }
+            // In the Log (#94) the row has a menu of its own.
+            guard model != nil, let event = NSApp.currentEvent else { return nil }
             let wantsMenu = event.type == .rightMouseDown || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
             return wantsMenu ? super.hitTest(point) : nil
         }
@@ -783,7 +860,7 @@ struct GraphLanes: NSViewRepresentable {
                 shape.lineWidth = width
                 column.addSublayer(shape)
             }
-            let background = Palette.window.cgColor
+            let background = (fill ?? Palette.window).cgColor
             if row.commit.refs.contains(where: { $0 == "HEAD" || $0.hasPrefix("HEAD -> ") }) {
                 // The checked-out commit: a ring around the dot.
                 dot(circle(5.5), fill: background, stroke: color, width: 2)
@@ -808,5 +885,6 @@ struct GraphLanes: NSViewRepresentable {
         view.lanes = lanes
         view.model = model
         view.chips = chips
+        view.fill = fill
     }
 }

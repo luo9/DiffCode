@@ -697,8 +697,8 @@ private struct ComparisonCommitsBar: View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Image(systemName: "arrow.left.arrow.right").font(.ui(size: 9.5, weight: .semibold))
-                Text(L("Commits only on \(range.includeTitle), not on \(range.excludeTitle)",
-                       "只在 \(range.includeTitle) 上、不在 \(range.excludeTitle) 上的提交"))
+                Text(range.heading ?? L("Commits only on \(range.includeTitle), not on \(range.excludeTitle)",
+                                        "只在 \(range.includeTitle) 上、不在 \(range.excludeTitle) 上的提交"))
                     .font(.ui(size: 11.5, weight: .medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -1224,7 +1224,10 @@ struct LogPanel: View {
 
     /// The commits, newest first; more load on the way down.
     private var commits: some View {
-        KeyboardList(rows: project.commits,
+        // The lines between the commits (#94), when the Log lists commits that join up.
+        let graph = project.logGraph
+        let lanes = graph.map { LogGraph.shown(needed: $0.lanes, width: UI.s(store.settings.listWidth), lane: GraphLanes.laneWidth) } ?? 0
+        return KeyboardList(rows: project.commits,
                      selection: Binding(get: { project.selectedCommitID }, set: { id in
                          project.selectedCommitID = id
                          store.pickedInLog(project, commitChanged: true)
@@ -1237,9 +1240,11 @@ struct LogPanel: View {
                      },
                      onDoubleClick: { _ in filesFocusToken += 1 },
                      onLastRowAppear: { if project.hasMoreCommits { project.loadLog(reset: false) } },
-                     menu: { commit in store.logCommitMenu(commit, in: project) }) { commit, _, _ in
+                     menu: { commit in store.logCommitMenu(commit, in: project) }) { commit, selected, focused in
             CommitRowView(commit: commit, unpushed: project.unpushed.contains(commit.hash),
-                          avatars: store.settings.authorAvatars, onGitHub: project.onGitHub)
+                          avatars: store.settings.authorAvatars, onGitHub: project.onGitHub,
+                          graph: graph?.row(commit.hash), lanes: lanes,
+                          under: selected ? (focused ? Palette.selection : Palette.hover) : nil)
                 .onHover {
                     CommitHoverCard.shared.hover(commit, in: project.url, inside: $0,
                                                  avatars: store.settings.authorAvatars, onGitHub: project.onGitHub)
@@ -1261,6 +1266,11 @@ private struct CommitRowView: View {
     var unpushed = false
     var avatars = Settings.AuthorAvatars.off
     var onGitHub = false
+    /// The row's slice of the lines between the commits (#94), and how many lanes show.
+    var graph: GraphRow?
+    var lanes = 0
+    /// The selection the row is drawn on, if any, which hollow dots are filled with.
+    var under: NSColor?
 
     private static let relative: RelativeDateTimeFormatter = {
         let formatter = RelativeDateTimeFormatter()
@@ -1269,10 +1279,22 @@ private struct CommitRowView: View {
     }()
 
     var body: some View {
+        HStack(spacing: 0) {
+            if let graph {
+                GraphLanes(row: graph, lanes: lanes, fill: under.map { $0.over(Palette.panel) } ?? Palette.panel)
+                    .frame(width: GraphLanes.width(lanes: lanes))
+                    .frame(maxHeight: .infinity)
+                    .padding(.leading, 6)
+            }
+            details.padding(.leading, graph == nil ? 14 : 4)
+        }
+    }
+
+    private var details: some View {
         VStack(alignment: .leading, spacing: 3) {
             LabelsAndSubject(spacing: 5) {
                 if !commit.refs.isEmpty { RefLabels(refs: commit.refs, spacing: 5) }
-                Text(commit.subject)
+                Text(CommitEmoji.display(commit.subject))
                     .font(.ui(size: 12.5))
                     .foregroundStyle(Color.difText)
                     .lineLimit(1)
@@ -1295,7 +1317,7 @@ private struct CommitRowView: View {
             .font(.ui(size: 11))
             .foregroundStyle(Color.difText3)
         }
-        .padding(.horizontal, 14)
+        .padding(.trailing, 14)
     }
 }
 
@@ -1427,7 +1449,7 @@ private struct CommitDetail: View {
                 let fullText = project.commitBody.isEmpty ? commit.subject : project.commitBody
                 let room = LogPanel.messageRoom(panel: height, fileRows: rows.count, chosen: store.settings.logMessageHeight)
                 VStack(alignment: .leading, spacing: 4) {
-                    CommitMessageView(fullText: fullText, room: room,
+                    CommitMessageView(fullText: CommitEmoji.display(fullText), room: room,
                                       wholeMessage: $wholeMessage, shownMessage: $shownMessage)
                         .id(commit.hash) // another commit's message starts at its top
                     HStack(spacing: 6) {

@@ -130,17 +130,19 @@ pub const AUTO_FETCH_CHOICES: [u32; 5] = [0, 5, 10, 30, 60];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsSection {
     General,
+    Themes,
     Fonts,
     Viewer,
     Git,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 4] = [SettingsSection::General, SettingsSection::Fonts, SettingsSection::Viewer, SettingsSection::Git];
+    pub const ALL: [SettingsSection; 5] = [SettingsSection::General, SettingsSection::Themes, SettingsSection::Fonts, SettingsSection::Viewer, SettingsSection::Git];
 
     pub fn title(self) -> String {
         match self {
             SettingsSection::General => l("General", "通用"),
+            SettingsSection::Themes => l("Themes", "主题"),
             SettingsSection::Fonts => l("Fonts", "字体"),
             SettingsSection::Viewer => l("Code View", "代码视图"),
             SettingsSection::Git => l("Git & Tools", "Git 与工具"),
@@ -154,7 +156,8 @@ pub struct Settings {
     /// The colours the window is drawn in, `appearance` picking their light or dark side: a built-in scheme
     /// ("default", "solarized", "dracula") or `custom:` and the name of a file in the themes folder (#26). Kept as
     /// written even when unknown (a later version's, a file since removed): it then draws in the default colours.
-    pub scheme: String,
+    pub light_scheme: String,
+    pub dark_scheme: String,
     pub language: Language,
     /// Code size in the viewer.
     pub font_size: f32,
@@ -197,6 +200,8 @@ pub struct Settings {
     /// The most a commit's message may take of those details, as the user dragged the line under it (unscaled); None
     /// shares them out by itself.
     pub log_message_height: Option<f32>,
+    /// Repository path → full ref name → explicit choice, including unstarred defaults.
+    pub branch_favorites: HashMap<String, HashMap<String, bool>>,
     /// The Git graph dropdown over the whole window (its Maximize button).
     pub git_graph_maximized: bool,
     /// How wide the Git graph's branch list is, as the user dragged it (unscaled); None is the usual width.
@@ -218,8 +223,12 @@ pub struct Settings {
     pub confirm_commit_push: bool,
     /// The proxy git uses for remotes over HTTPS and SSH, such as http://127.0.0.1:7890 (#66); None: git's own settings.
     pub network_proxy: Option<String>,
+    /// The command new terminals in this computer's folders run, such as Git Bash (#92); None: the usual shell.
+    pub terminal_shell: Option<String>,
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     pub terminal_visible: bool,
+    /// Every terminal tab open when DiffCode last quit, to open again (#88); None: saved by a version without them.
+    pub terminal_tabs: Option<Vec<SavedTerminalTab>>,
     /// Projects in the sidebar, in order, and the one selected.
     pub projects: Vec<PathBuf>,
     pub selected_project: Option<PathBuf>,
@@ -294,7 +303,17 @@ fn values<'a>(groups: &'a [(String, Vec<String>)], key: &str) -> &'a [String] {
 }
 
 /// What a window of one folder's repositories never writes.
-const MAIN_WINDOW_KEYS: [&str; 7] = ["project", "selectedProject", "collapsed", "group", "inactive", "inactiveFolded", "window"];
+const MAIN_WINDOW_KEYS: [&str; 9] =
+    ["project", "selectedProject", "collapsed", "group", "inactive", "inactiveFolded", "window", "terminalTab", "terminalTabsSaved"];
+
+/// A terminal tab to open again when DiffCode starts (#88): the project it belongs to (its folder; empty for a tab of
+/// the home folder), the folder it was opened in, and whether it was the one last used there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedTerminalTab {
+    pub project: String,
+    pub directory: PathBuf,
+    pub active: bool,
+}
 
 fn clamp(v: f32, (lo, hi): (f32, f32)) -> f32 {
     v.clamp(lo, hi)
@@ -305,7 +324,8 @@ impl Default for Settings {
         Settings {
             // First launch is dark; a choice made in Settings is kept.
             appearance: Appearance::Dark,
-            scheme: "default".into(),
+            light_scheme: "default".into(),
+            dark_scheme: "default".into(),
             language: Language::System,
             font_size: 12.0,
             ui_font_size: 13.0,
@@ -332,6 +352,7 @@ impl Default for Settings {
             projects_height: None,
             log_details_height: None,
             log_message_height: None,
+            branch_favorites: HashMap::new(),
             git_graph_maximized: false,
             git_graph_branches_width: None,
             git_graph_details: true,
@@ -342,7 +363,9 @@ impl Default for Settings {
             use_staging_area: false,
             confirm_commit_push: true,
             network_proxy: None,
+            terminal_shell: None,
             terminal_visible: false,
+            terminal_tabs: None,
             inactive: Vec::new(),
             inactive_folded: false,
             project_tabs: false,
@@ -369,6 +392,17 @@ impl Default for Settings {
     }
 }
 
+// Encode both components so spaces, Unicode and '=' in repository paths round-trip through INI keys.
+fn encode_favorite_key(text: &str) -> String {
+    text.as_bytes().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn decode_favorite_key(text: &str) -> Option<String> {
+    if text.len() % 2 != 0 || !text.is_ascii() { return None; }
+    let bytes: Option<Vec<u8>> = (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect();
+    String::from_utf8(bytes?).ok()
+}
+
 impl Settings {
     /// Reads the settings in `file`; missing or unreadable values keep their defaults.
     pub fn load(file: &Path) -> Settings {
@@ -386,9 +420,26 @@ impl Settings {
                 "group" => s.groups.push(PathBuf::from(v)),
                 "inactive" => s.inactive.push(PathBuf::from(v)),
                 "recentAction" => s.recent_actions.push(v.to_string()),
+                "terminalTabsSaved" => {
+                    s.terminal_tabs.get_or_insert_with(Vec::new);
+                }
+                "terminalTab" => {
+                    let mut parts = v.splitn(3, '\t');
+                    if let (Some(active), Some(project), Some(directory)) = (parts.next(), parts.next(), parts.next()) {
+                        let tab = SavedTerminalTab { project: project.to_string(), directory: PathBuf::from(directory), active: active == "1" };
+                        s.terminal_tabs.get_or_insert_with(Vec::new).push(tab);
+                    }
+                }
                 "shortcut" => {
                     let (id, keys) = v.split_once(' ').unwrap_or((v, ""));
                     s.shortcuts.push((id.to_string(), keys.trim().to_string()));
+                }
+                _ if k.starts_with("branchFavorite.") => {
+                    if let Some((repo, reference)) = k[15..].split_once('.') {
+                        if let (Some(repo), Some(reference), Ok(choice)) = (decode_favorite_key(repo), decode_favorite_key(reference), v.parse::<bool>()) {
+                            s.branch_favorites.entry(repo).or_default().insert(reference, choice);
+                        }
+                    }
                 }
                 _ => {
                     map.insert(k, v);
@@ -400,9 +451,12 @@ impl Settings {
         if let Some(v) = map.get("appearance") {
             s.appearance = Appearance::ALL.into_iter().find(|a| a.key() == *v).unwrap_or(Appearance::Dark);
         }
-        if let Some(v) = map.get("colorScheme").filter(|v| !v.is_empty()) {
-            s.scheme = v.to_string();
-        }
+        let scheme = |key: &str| {
+            map.get(key).filter(|v| !v.is_empty()).or_else(|| map.get("colorScheme").filter(|v| !v.is_empty()))
+                .map(|v| v.to_string()).unwrap_or_else(|| "default".into())
+        };
+        s.light_scheme = scheme("lightColorScheme");
+        s.dark_scheme = scheme("darkColorScheme");
         if let Some(v) = map.get("language") {
             s.language = Language::ALL.into_iter().find(|a| a.key() == *v).unwrap_or(Language::System);
         }
@@ -466,6 +520,7 @@ impl Settings {
         s.use_staging_area = b("useStagingArea").unwrap_or(false);
         s.confirm_commit_push = b("confirmCommitPush").unwrap_or(true);
         s.network_proxy = name("networkProxy");
+        s.terminal_shell = name("terminalShell");
         s.prominent_scrollbars = b("prominentScrollbars").unwrap_or(false);
         s.scroll_into_next_file = b("scrollIntoNextFile").unwrap_or(false);
         s.terminal_visible = b("terminalVisible").unwrap_or(false);
@@ -509,7 +564,8 @@ impl Settings {
         let mut out = Vec::new();
         let mut put = |k: &str, v: String| out.push((k.to_string(), v));
         put("appearance", self.appearance.key().into());
-        put("colorScheme", self.scheme.clone());
+        put("lightColorScheme", self.light_scheme.clone());
+        put("darkColorScheme", self.dark_scheme.clone());
         put("language", self.language.key().into());
         put("fontSize", self.font_size.to_string());
         put("uiFontSize", self.ui_font_size.to_string());
@@ -548,6 +604,11 @@ impl Settings {
         if let Some(v) = self.log_message_height {
             put("logMessageHeight", v.to_string());
         }
+        for (repo, refs) in &self.branch_favorites {
+            for (reference, choice) in refs {
+                put(&format!("branchFavorite.{}.{}", encode_favorite_key(repo), encode_favorite_key(reference)), choice.to_string());
+            }
+        }
         put("gitGraphMaximized", self.git_graph_maximized.to_string());
         if let Some(v) = self.git_graph_branches_width {
             put("gitGraphBranchesWidth", v.to_string());
@@ -566,9 +627,18 @@ impl Settings {
         if let Some(p) = &self.network_proxy {
             put("networkProxy", p.clone());
         }
+        if let Some(shell) = &self.terminal_shell {
+            put("terminalShell", shell.clone());
+        }
         put("prominentScrollbars", self.prominent_scrollbars.to_string());
         put("scrollIntoNextFile", self.scroll_into_next_file.to_string());
         put("terminalVisible", self.terminal_visible.to_string());
+        if let Some(tabs) = &self.terminal_tabs {
+            put("terminalTabsSaved", "true".to_string());
+            for tab in tabs {
+                put("terminalTab", format!("{}\t{}\t{}", if tab.active { "1" } else { "0" }, tab.project, tab.directory.display()));
+            }
+        }
         put("checkUpdates", self.check_updates.to_string());
         if let Some(v) = &self.skipped_update {
             put("skippedUpdate", v.clone());
@@ -678,15 +748,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn favorites_round_trip_per_repository_and_preserve_explicit_false() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        let mut s = Settings::load(&file);
+        let repo = "/tmp/项目 = one".to_string();
+        s.branch_favorites.insert(repo.clone(), [("refs/heads/main".into(), false), ("refs/heads/feature/task".into(), true)].into_iter().collect());
+        s.branch_favorites.insert("ssh://user@host/repo".into(), [("refs/heads/main".into(), true)].into_iter().collect());
+        s.save();
+        let restored = Settings::load(&file);
+        assert_eq!(restored.branch_favorites, s.branch_favorites);
+        assert!(!restored.branch_favorites[&repo]["refs/heads/main"]);
+        let mut other = Settings::load(&file);
+        other.branch_favorites.entry("other".into()).or_default().insert("refs/tags/v1".into(), true);
+        other.save();
+        s.branch_favorites.get_mut(&repo).unwrap().insert("refs/heads/main".into(), true);
+        s.save();
+        let merged = Settings::load(&file);
+        assert!(merged.branch_favorites["other"]["refs/tags/v1"]);
+        assert!(merged.branch_favorites[&repo]["refs/heads/main"]);
+    }
+
+    #[test]
     fn round_trips() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.ini");
         let mut s = Settings::load(&file);
         assert_eq!(s.appearance, Appearance::Dark);
-        assert_eq!(s.scheme, "default");
+        assert_eq!(s.light_scheme, "default");
         assert_eq!(s.author_avatars, AuthorAvatars::GitHub);
         s.author_avatars = AuthorAvatars::Letters;
-        s.scheme = "custom:My Theme".into();
+        s.light_scheme = "custom:My Theme".into();
         s.unified = true;
         s.wrap_lines = true;
         s.fold_unchanged = true;
@@ -712,6 +804,8 @@ mod tests {
             command: r#""C:\Program Files\JetBrains\GoLand 2024.1\bin\goland64.exe" --line {line} --column {column} {file}"#.into(),
         });
         s.ai_command = Some("codex exec -".into());
+        assert_eq!(s.terminal_shell, None);
+        s.terminal_shell = Some(r#""D:\Git\bin\bash.exe" --login -i"#.into());
         s.save();
         let t = Settings::load(&file);
         assert_eq!(t, s);
@@ -740,13 +834,13 @@ mod tests {
         std::fs::write(&file, "fontSize=14\nproject=C:\\a\nproject=C:\\b\nfutureKey=kept\n").unwrap();
         let mut main = Settings::load(&file);
         let mut other = Settings::load(&file);
-        main.scheme = "solarized".into();
+        main.light_scheme = "solarized".into();
         main.projects.push(PathBuf::from("C:\\c"));
         main.save();
         other.font_size = 16.0;
         other.save();
         let both = Settings::load(&file);
-        assert_eq!(both.scheme, "solarized");
+        assert_eq!(both.light_scheme, "solarized");
         assert_eq!(both.font_size, 16.0);
         assert_eq!(both.projects, vec![PathBuf::from("C:\\a"), PathBuf::from("C:\\b"), PathBuf::from("C:\\c")]);
         // A key a later version wrote stays; nothing changed, nothing is written.
@@ -771,7 +865,7 @@ mod tests {
         repo.collapsed = vec![PathBuf::from("D:\\work\\app")];
         repo.groups = vec![PathBuf::from("D:\\work")];
         repo.window = Some((50, 60, 900, 700, true));
-        repo.scheme = "dracula".into();
+        repo.light_scheme = "dracula".into();
         repo.save();
         let t = Settings::load(&file);
         assert_eq!(t.projects, vec![PathBuf::from("C:\\a")]);
@@ -779,7 +873,7 @@ mod tests {
         assert!(t.collapsed.is_empty());
         assert!(t.groups.is_empty());
         assert_eq!(t.window, Some((1, 2, 800, 600, false)));
-        assert_eq!(t.scheme, "dracula");
+        assert_eq!(t.light_scheme, "dracula");
     }
 
     /// The floor plan starts where the terminals were (#43): under the diff is the standard plan, full width the one
@@ -839,12 +933,35 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.ini");
         std::fs::write(&file, "colorScheme=solarized\n").unwrap();
-        assert_eq!(Settings::load(&file).scheme, "solarized");
+        assert_eq!(Settings::load(&file).light_scheme, "solarized");
+        assert_eq!(Settings::load(&file).dark_scheme, "solarized");
+        std::fs::write(&file, "colorScheme=solarized\ndarkColorScheme=dracula\n").unwrap();
+        assert_eq!(Settings::load(&file).light_scheme, "solarized");
+        assert_eq!(Settings::load(&file).dark_scheme, "dracula");
         std::fs::write(&file, "colorScheme=monokai\n").unwrap();
-        assert_eq!(Settings::load(&file).scheme, "monokai");
+        assert_eq!(Settings::load(&file).light_scheme, "monokai");
         std::fs::write(&file, "colorScheme=\n").unwrap();
-        assert_eq!(Settings::load(&file).scheme, "default");
+        assert_eq!(Settings::load(&file).light_scheme, "default");
         assert_eq!(Settings::load(&file).themes_dir(), Some(dir.path().join("themes")));
+    }
+
+    #[test]
+    fn terminal_tabs_are_kept_in_order_and_an_empty_list_is_told_from_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.ini");
+        let mut s = Settings::load(&file);
+        assert_eq!(s.terminal_tabs, None);
+        s.terminal_tabs = Some(Vec::new());
+        s.save();
+        assert_eq!(Settings::load(&file).terminal_tabs, Some(Vec::new()));
+        let tabs = vec![
+            SavedTerminalTab { project: "/work/shop".into(), directory: "/work/shop/app".into(), active: false },
+            SavedTerminalTab { project: "/work/shop".into(), directory: "/work/shop".into(), active: true },
+            SavedTerminalTab { project: String::new(), directory: "/home/test".into(), active: true },
+        ];
+        s.terminal_tabs = Some(tabs.clone());
+        s.save();
+        assert_eq!(Settings::load(&file).terminal_tabs, Some(tabs));
     }
 
     #[test]

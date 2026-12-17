@@ -59,8 +59,32 @@ struct LogRange: Equatable {
     var excludeTitle: String
     /// Which side of the comparison this is: its newer side (HEAD, or the later commit) or the side compared with.
     var newerSide: Bool
+    /// Said over the list in place of "Commits only on …": what a push sends (#96).
+    var heading: String?
 
     var revisions: [String] { [include, "^" + exclude] }
+}
+
+/// The lines between the Log's commits (#94).
+struct LogGraph {
+    var rows: [GraphRow]
+    /// Lanes the widest row touches.
+    var lanes: Int
+    private var index: [String: Int]
+
+    init(rows: [GraphRow]) {
+        self.rows = rows
+        lanes = rows.map(\.width).max() ?? 1
+        index = Dictionary(rows.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func row(_ hash: String) -> GraphRow? { index[hash].map { rows[$0] } }
+
+    /// Of the lanes, how many the Log's list `width` wide shows: what fits in a quarter of it, and at least 2.
+    static func shown(needed: Int, width: CGFloat, lane: CGFloat) -> Int {
+        let fit = Int(((width / 4 - 6) / lane).rounded(.down))
+        return max(1, min(needed, max(2, fit)))
+    }
 }
 
 /// How many commits only each side of a comparison has (#37).
@@ -103,10 +127,17 @@ final class Project: Identifiable {
     var icon: NSImage?
     @ObservationIgnored private var iconLooked = false
 
-    var tab: ProjectTab = .changes
+    var tab: ProjectTab = .changes {
+        didSet { if tab != oldValue { viewerClosed = false } }
+    }
+    /// The file on screen was closed with the × in the viewer's header (#87): the viewer shows nothing, rather than the
+    /// list's first file, until a file is picked again. Picking anything, in a list, the tree or a search, lets go of it.
+    var viewerClosed = false
 
     // Local changes
-    var selectedChangeID: String?
+    var selectedChangeID: String? {
+        didSet { if selectedChangeID != nil { viewerClosed = false } }
+    }
     /// Every selected row of the Changes list, for commands that act on several files. Includes `selectedChangeID`.
     var selectedChangeIDs: Set<String> = []
     var collapsed: Set<String> = []
@@ -125,6 +156,8 @@ final class Project: Identifiable {
     @ObservationIgnored var onInclusionChanged: (() -> Void)?
     /// A tick in the staging-area mode (#35): stage the files (true) or take them out of the index.
     @ObservationIgnored var onStage: ((Bool, [FileChange]) -> Void)?
+    /// A tick on a new file outside that mode: add the untracked files to git (true), or take the new ones out again.
+    @ObservationIgnored var onTrack: ((Bool, [FileChange]) -> Void)?
     var commitMessage = ""
     var isCommitting = false
     /// The last commit made here in this session, while it can still be undone.
@@ -151,7 +184,9 @@ final class Project: Identifiable {
 
     /// A file opened by its path (from the tree or a search) rather than picked in the Changes or Log list.
     /// The viewer keeps following it: a diff while it has local changes, the plain file otherwise.
-    var browsedPath: String?
+    var browsedPath: String? {
+        didSet { if browsedPath != nil { viewerClosed = false } }
+    }
 
     // Files
     var treeSelectedID: String?
@@ -184,6 +219,25 @@ final class Project: Identifiable {
     var me: LogAuthor?
     /// What `logAuthors` was read for: the Log's scope at a HEAD.
     @ObservationIgnored private var logAuthorsKey: String?
+    /// The Log's commits as a graph (#94), and what they were when it was worked out.
+    @ObservationIgnored private var logGraphCache: (key: Int, graph: LogGraph)?
+
+    /// The lines between the Log's commits (#94), a row for each; nil while the Log lists only what a search, an author
+    /// or a file's history picks, whose commits do not join up. Worked out again only when the commits, or the labels
+    /// on them, change.
+    var logGraph: LogGraph? {
+        guard history == nil, logAuthor == nil, logQuery.trimmingCharacters(in: .whitespaces).isEmpty, !commits.isEmpty else { return nil }
+        var hasher = Hasher()
+        for commit in commits {
+            hasher.combine(commit.hash)
+            hasher.combine(commit.refs)
+        }
+        let key = hasher.finalize()
+        if let cache = logGraphCache, cache.key == key { return cache.graph }
+        let graph = LogGraph(rows: CommitGraph.layout(commits))
+        logGraphCache = (key, graph)
+        return graph
+    }
     /// Commits only on each side of the comparison (#37): the newer side (HEAD, or the later commit) and the side
     /// compared with. nil until counted, and for a stash.
     var compareCounts: CompareCounts?
@@ -201,7 +255,9 @@ final class Project: Identifiable {
     /// Several commits picked together (#72): for each file listed, the two commits its diff is between. nil while
     /// one commit is picked.
     var combined: [String: (after: String, before: String?)]?
-    var selectedCommitFileID: String?
+    var selectedCommitFileID: String? {
+        didSet { if selectedCommitFileID != nil { viewerClosed = false } }
+    }
     var commitCollapsed: Set<String> = []
 
     // History
@@ -214,7 +270,9 @@ final class Project: Identifiable {
     /// The Changes tab lists what differs from this commit instead of the local changes.
     var comparison: Comparison?
     var compareChanges: [FileChange] = []
-    var compareSelectedID: String?
+    var compareSelectedID: String? {
+        didSet { if compareSelectedID != nil { viewerClosed = false } }
+    }
     var compareCollapsed: Set<String> = []
     var isLoadingCompare = false
     var compareError: String?
@@ -307,13 +365,19 @@ final class Project: Identifiable {
             return
         }
         var overrides = commitOverrides, excluded = excludedLines
+        var tracking: [FileChange] = []
         for change in changes {
             let standard = change.kind != .untracked
             overrides[change.path] = included == standard ? nil : included
             excluded[change.path] = nil
+            if included ? change.kind == .untracked : change.kind == .added { tracking.append(change) }
         }
         if overrides != commitOverrides { commitOverrides = overrides }
         if excluded != excludedLines { excludedLines = excluded }
+        // Ticking an unversioned file adds it to git, so it moves up among the changes; unticking a new file takes it
+        // out of git again, back among the unversioned files. The tick shows at once and holds until the lists are
+        // read again; it is let go of there, once the file's state says the same.
+        if !tracking.isEmpty { onTrack?(included, tracking) }
     }
 
     /// The two sides of a branch or commit comparison, for its commit counts (#37): the newer one (the current branch,
@@ -461,10 +525,12 @@ final class Project: Identifiable {
                     self.status = fresh
                 }
                 // Ticks of files that are no longer changed mean nothing, and must not come back if the file changes again.
+                // A tick that is what the file's state says anyway (a file just added to git) is let go of, so it does not
+                // hold the file ticked once its state changes again (an addition taken back with ⌘Z).
                 let paths = Set(fresh.changes.map(\.path))
-                if self.commitOverrides.keys.contains(where: { !paths.contains($0) }) {
-                    self.commitOverrides = self.commitOverrides.filter { paths.contains($0.key) }
-                }
+                let standard = Dictionary(fresh.changes.map { ($0.path, $0.kind != .untracked) }, uniquingKeysWith: { a, _ in a })
+                let kept = self.commitOverrides.filter { path, ticked in standard[path].map { $0 != ticked } ?? false }
+                if kept != self.commitOverrides { self.commitOverrides = kept }
                 if self.excludedLines.keys.contains(where: { !paths.contains($0) }) {
                     self.excludedLines = self.excludedLines.filter { paths.contains($0.key) }
                 }

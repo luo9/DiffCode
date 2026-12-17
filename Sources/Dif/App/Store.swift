@@ -59,6 +59,7 @@ final class AppStore {
         didSet {
             guard selectedProjectID != oldValue else { return }
             terminals.updatePolling()
+            terminals.projectChanged()
             // A project outside the group on screen was picked (a search, Quick Open): the group's list gives way.
             if let folder = selectedGroup, let project = currentProject, !isInGroup(project, folder) { selectedGroup = nil }
         }
@@ -96,6 +97,9 @@ final class AppStore {
     var gitMissing = false
     /// The question on screen, while `popup == .dialog`.
     var dialog: DialogRequest?
+    /// A question was asked while the Git graph was open (#84): the graph stays under it, and comes back when it is
+    /// answered.
+    var graphUnderDialog = false
     var dialogFocusToken = 4_000_000
     /// Where the Git graph drops down from (window coordinates, top left); nil puts it under the title bar.
     var gitGraphAnchor: CGPoint?
@@ -110,6 +114,8 @@ final class AppStore {
     @ObservationIgnored var undoStack: [UndoItem] = []
     /// One edit at a time: a second click while git is still working is ignored.
     @ObservationIgnored var isApplyingEdit = false
+    /// The last tick on a new file being carried out (`setTracked`): the next one waits for it.
+    @ObservationIgnored var trackingWork: Task<Void, Never>?
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored private var toastWork: DispatchWorkItem?
     @ObservationIgnored private var memoryTimer: Timer?
@@ -279,6 +285,28 @@ final class AppStore {
         autoFetcher.runDue()
     }
 
+    /// Settings' terminal shell (#92): asks for a command; empty, the login shell.
+    func editTerminalShell() {
+        var request = DialogRequest(
+            style: .info, symbol: "apple.terminal",
+            title: L("Terminal shell", "终端 shell"),
+            message: L("The command new terminals run, such as /opt/homebrew/bin/fish: a program alone starts as a login shell, else with the arguments as written. "
+                       + "Leave it empty for your login shell. Terminals of repositories on another computer use the shell there.",
+                       "新开的终端运行的命令，例如 /opt/homebrew/bin/fish：只写程序时按登录 shell 启动，否则原样带上写的参数。"
+                       + "留空则用你的登录 shell。其他电脑上的仓库，终端仍用那边的 shell。"),
+            confirmTitle: L("Save", "保存"))
+        request.input = .init(placeholder: "/opt/homebrew/bin/fish", text: settings.terminalShell ?? "")
+        request.onSubmit = { [weak self] command in self?.setTerminalShell(command) }
+        ask(request)
+    }
+
+    /// Terminals already open keep the shell they have.
+    func setTerminalShell(_ command: String?) {
+        let value = command?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        settings.terminalShell = value.isEmpty ? nil : value
+        settings.save()
+    }
+
     /// Settings' network proxy (#66): asks for the address; empty, none.
     func editNetworkProxy() {
         var request = DialogRequest(
@@ -313,6 +341,9 @@ final class AppStore {
         }
         project.onStage = { [weak self, weak project] staged, changes in
             if let self, let project { self.setStaged(staged, changes, in: project) }
+        }
+        project.onTrack = { [weak self, weak project] tracked, changes in
+            if let self, let project { self.setTracked(tracked, changes, in: project) }
         }
         project.isVisibleProvider = { [weak self] in self?.isWindowVisible ?? true }
         project.showsIgnored = settings.showIgnoredFiles
@@ -860,6 +891,11 @@ final class AppStore {
             viewer.clear()
             return
         }
+        // Closed with the header's × (#87): nothing until a file is picked again, not even the list's first one.
+        if project.viewerClosed {
+            viewer.clear()
+            return
+        }
         viewer.setBaseStamp(project.status.headOID)
         if let path = project.browsedPath {
             let request = worktreeRequest(for: path, in: project)
@@ -1187,6 +1223,32 @@ final class AppStore {
         viewer.open(worktreeRequest(for: path, in: project), line: line, preserveScroll: sameFile && line == nil)
     }
 
+    /// The × in the viewer's header (#87): closes the file on screen, whether it was opened from the tree, a search or a
+    /// list. The viewer shows nothing until a file is picked again; the lists keep everything else as it was.
+    func closeViewerFile() {
+        guard let project = currentProject, viewer.request != nil, viewer.saveEdits() else { return }
+        viewerClosed(project)
+        viewer.clear()
+    }
+
+    /// What closing the viewer lets go of: what had the file on screen picked, so that picking it again opens it.
+    private func viewerClosed(_ project: Project) {
+        if let path = project.browsedPath, project.treeSelectedID == TreeRow.fileID(path) { project.treeSelectedID = nil }
+        project.browsedPath = nil
+        switch project.tab {
+        case .changes:
+            if project.comparison != nil {
+                project.compareSelectedID = nil
+            } else {
+                project.selectedChangeID = nil
+                project.selectedChangeIDs = []
+            }
+        case .log:
+            project.selectedCommitFileID = nil
+        }
+        project.viewerClosed = true
+    }
+
     func noteRecent(_ project: Project, _ path: String) {
         let entry = RecentFile(projectID: project.id, path: path)
         recent.removeAll { $0 == entry }
@@ -1321,17 +1383,28 @@ final class AppStore {
             dialog = nil
             request.onCancel()
         }
-        if popup == .gitGraph, kind != .gitGraph { gitGraph.release() }
+        // A question over the Git graph leaves it open beneath (#84); anything else takes its place.
+        if popup == .gitGraph || graphUnderDialog, kind != .gitGraph, kind != .dialog { gitGraph.release() }
+        if kind == .dialog {
+            if popup == .gitGraph { graphUnderDialog = true }
+        } else {
+            graphUnderDialog = false
+        }
         popup = kind
     }
 
     func dismissPopup(restoreFocus: Bool = true) {
         guard popup != nil else { return }
         let unanswered = popup == .dialog ? dialog : nil
+        let backToGraph = popup == .dialog && graphUnderDialog
+        graphUnderDialog = false
         if popup == .gitGraph { gitGraph.release() }
         dialog = nil
-        popup = nil
-        if restoreFocus {
+        popup = backToGraph ? .gitGraph : nil
+        if backToGraph {
+            // The graph the question was asked over is back, with the keyboard.
+            gitGraph.focusGraph()
+        } else if restoreFocus {
             if let responder = responderBeforePopup as? NSView, responder.window != nil {
                 window?.makeFirstResponder(responder)
             } else {

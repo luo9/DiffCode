@@ -96,7 +96,9 @@ enum DebugHooks {
                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0,
                                              clickCount: 0, pressure: 0) else { return [] }
         var lines: [String] = ["key=\(window.isKeyWindow) active=\(NSApp.isActive)"]
-        var view = content.hitTest(content.convert(location, from: nil))
+        // From the window's frame view: the title bar's own views (the project tabs) are outside the content view.
+        let root = content.superview ?? content
+        var view = root.hitTest(root.superview?.convert(location, from: nil) ?? location)
         while let current = view {
             for area in current.trackingAreas {
                 let inside = area.rect.contains(current.convert(location, from: nil)) || area.options.contains(.inVisibleRect)
@@ -111,7 +113,7 @@ enum DebugHooks {
                 }
                 if area.options.contains(.mouseMoved) { responder.mouseMoved(with: moved) }
             }
-            if current === content { break }
+            if current === root { break }
             view = current.superview
         }
         return lines
@@ -138,6 +140,8 @@ enum DebugHooks {
         case "split": if store.settings.unified { store.viewer.toggleUnified() }
         case "light": store.settings.appearance = .light; store.settings.applyAppearance()
         case "dark": store.settings.appearance = .dark; store.settings.applyAppearance()
+        case "lightscheme": store.settings.chooseScheme(argument, dark: false)
+        case "darkscheme": store.settings.chooseScheme(argument, dark: true)
         case "scheme":
             // "scheme:dracula" / "scheme:custom:Mine", as Settings keeps them.
             store.settings.chooseScheme(argument)
@@ -316,7 +320,7 @@ enum DebugHooks {
             let keys = ["nav.file", "nav.line", "view.wrap", "git.commit"].map { "\($0)=\(store.shortcutLabel($0))" }
             let recording = store.shortcutRecorder.commandID ?? "-"
             FileHandle.standardError.write(Data("keymap: recording=\(recording) mine=\(store.settings.shortcuts.sorted { $0.key < $1.key }) \(keys.joined(separator: " ")) toast=\(store.toast ?? "-")\n".utf8))
-        // "settingssection:git": Settings opened at that group (general, fonts, viewer, git).
+        // "settingssection:git": Settings opened at that group (general, themes, fonts, viewer, git).
         case "settingssection":
             SettingsView.lastSection = SettingsView.Section(rawValue: argument) ?? .general
             store.present(.settings)
@@ -399,6 +403,11 @@ enum DebugHooks {
             } else if let number = Int(argument) {
                 manager.select(number: number)
             }
+        case "projecttabs":
+            // The project tabs in the row (#64), the one on screen marked.
+            let active = store.activeTab
+            let row = store.shownTabs.map { ($0.key == active ? "*" : "") + URL(fileURLWithPath: $0.key).lastPathComponent }
+            FileHandle.standardError.write(Data("projecttabs: uses=\(store.usesTabs) \(row.joined(separator: " "))\n".utf8))
         case "tabs":
             // The tab list as the panel shows it, the shown tab marked, and how big the shown terminal is.
             let manager = store.terminals
@@ -869,7 +878,7 @@ enum DebugHooks {
             // Where the dividers are in this window (points from the top-left), and which window has the keyboard.
             if let bounds = store.window?.contentView?.bounds {
                 let solved = WindowLayout.solve(store.settings.layout, shown: store.shownRegions, in: CGRect(origin: .zero, size: bounds.size),
-                                                sizes: store.settings.layoutSizes)
+                                                sizes: store.settings.layoutSizes, header: store.titlebarHeight + 1)
                 let lines = solved.dividers.map { "\($0.key)@\(Int($0.line.midX)),\(Int($0.line.midY))=\(Int($0.length))" }.joined(separator: " ")
                 let key = NSApp.keyWindow.map { String(describing: type(of: $0)) } ?? "none"
                 FileHandle.standardError.write(Data("  dividers: \(lines) key=\(key)\n".utf8))
@@ -908,6 +917,22 @@ enum DebugHooks {
             // "graphbranches:320" sets the branch list's width as a drag would; "graphbranches:reset" as a double-click.
             store.settings.gitGraphBranchesWidth = Double(argument)
             store.settings.save()
+        case "graphfavorites":
+            let names = store.gitGraph.refs.filter { store.gitGraph.isFavorite($0) }.map(\.name).sorted()
+            FileHandle.standardError.write(Data("graphfavorites: \(names.joined(separator: " "))\n".utf8))
+        case "graphbranchfocus": store.gitGraph.focusBranches()
+        case "graphfavorite":
+            if let ref = store.gitGraph.refs.first(where: { $0.name == argument }) { store.gitGraph.toggleFavorite(ref) }
+        case "graphbranchfilter":
+            store.gitGraph.branchFilter = argument
+        case "graphgroup":
+            // "graphgroup:local:feature/team" toggles a path exactly as a group-row click.
+            if let row = store.gitGraph.branchRows.first(where: { $0.id == "group:" + argument || $0.id == "section:" + argument }) {
+                store.gitGraph.pick(row)
+            }
+        case "graphbranchrows":
+            let rows = store.gitGraph.branchRows.map { "\($0.depth):\($0.id)" }
+            FileHandle.standardError.write(Data("graphbranchrows: \(rows.joined(separator: " "))\n".utf8))
         case "graphscope":
             // "graphscope:all", or a full ref name: as a click on that row of the branch list.
             let id = argument == "all" ? "scope:all" : (argument == "head" ? "scope:head" : "ref:" + argument)
@@ -1706,6 +1731,8 @@ enum DebugHooks {
         if flags.contains(.option) { cgFlags.insert(.maskAlternate) }
         if flags.contains(.control) { cgFlags.insert(.maskControl) }
         if name.hasPrefix("f") && name.count > 1 || ["down", "up", "left", "right", "home", "end", "pageup", "pagedown"].contains(name) { cgFlags.insert(.maskSecondaryFn) }
+        // A real arrow key comes with the keypad flag as well.
+        if ["down", "up", "left", "right"].contains(name) { cgFlags.insert(.maskNumericPad) }
         guard let cg = CGEvent(keyboardEventSource: nil, virtualKey: key.0, keyDown: true) else { return }
         cg.flags = cgFlags
         if let event = NSEvent(cgEvent: cg) {

@@ -114,9 +114,8 @@ final class Settings {
     }
 
     var appearance: Appearance
-    /// The colours the window is drawn in: a built-in scheme's key, or `custom:` and the name of a theme file in the themes
-    /// folder (#26). `appearance` picks their light or dark side.
-    var scheme: String
+    var lightScheme: String
+    var darkScheme: String
     /// The language chosen in Settings. What this launch shows is `Localization.isChinese`.
     var language: Language
     var fontSize: Double
@@ -159,6 +158,8 @@ final class Settings {
     var viewerVisible: Bool
     /// The terminals were on screen when DiffCode last quit, so they come back with it (#40).
     var terminalVisible: Bool
+    /// Every terminal tab open when DiffCode last quit, to open again (#88); nil: saved by a version without them.
+    var terminalTabs: [SavedTerminalTab]?
     var commitBoxHeight: Double
     /// With the list across the top of the viewer (#43), the commit box stands at its right, this wide; and so do the
     /// selected commit's details in the Log.
@@ -176,6 +177,8 @@ final class Settings {
     /// The most a commit's message may take of those details, as the user dragged the line under it; nil shares them
     /// out by itself.
     var logMessageHeight: Double?
+    /// Repository key → full ref name → explicit favorite choice (including unstarred defaults).
+    var branchFavorites: [String: [String: Bool]] = [:]
     /// The Git graph dropdown over the whole window (its Maximize button).
     var gitGraphMaximized: Bool
     /// How wide the Git graph's branch list is, as the user dragged it; nil is the usual width.
@@ -204,6 +207,8 @@ final class Settings {
     var aiCommand: String?
     /// The proxy git uses for remotes over HTTPS and SSH, such as http://127.0.0.1:7890 (#66); nil: git's own settings.
     var networkProxy: String?
+    /// The command new terminals on this Mac run, such as `/opt/homebrew/bin/fish` (#92); nil: the login shell.
+    var terminalShell: String?
     /// How often, in minutes, the remotes of every project are fetched while a window shows (#51); 0 never.
     var autoFetchMinutes: Int
     static let autoFetchChoices = [0, 5, 10, 30, 60]
@@ -217,7 +222,12 @@ final class Settings {
         self.defaults = defaults
         // First launch is dark, as Android Studio's default theme is; a choice made in Settings is kept.
         appearance = Appearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .dark
-        scheme = defaults.string(forKey: "colorScheme").flatMap { $0.isEmpty ? nil : $0 } ?? "default"
+        func scheme(_ key: String) -> String? {
+            defaults.string(forKey: key).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        let legacy = scheme("colorScheme") ?? "default"
+        lightScheme = scheme("lightColorScheme") ?? legacy
+        darkScheme = scheme("darkColorScheme") ?? legacy
         language = Language.stored(in: defaults)
         fontSize = defaults.object(forKey: "fontSize") as? Double ?? 12
         uiFontSize = min(Self.uiFontRange.upperBound, max(Self.uiFontRange.lowerBound, defaults.object(forKey: "uiFontSize") as? Double ?? 13))
@@ -277,12 +287,16 @@ final class Settings {
         }
         aiCommand = defaults.string(forKey: "aiCommand").flatMap { $0.isEmpty ? nil : $0 }
         networkProxy = defaults.string(forKey: "networkProxy").flatMap { $0.isEmpty ? nil : $0 }
+        terminalShell = defaults.string(forKey: "terminalShell").flatMap { $0.isEmpty ? nil : $0 }
+        branchFavorites = defaults.dictionary(forKey: "branchFavorites") as? [String: [String: Bool]] ?? [:]
+        terminalTabs = (defaults.array(forKey: "terminalTabs") as? [[String: Any]])?.compactMap(SavedTerminalTab.init(plist:))
         shortcuts = defaults.dictionary(forKey: "shortcuts") as? [String: String] ?? [:]
     }
 
     func save() {
         defaults.set(appearance.rawValue, forKey: "appearance")
-        defaults.set(scheme, forKey: "colorScheme")
+        defaults.set(lightScheme, forKey: "lightColorScheme")
+        defaults.set(darkScheme, forKey: "darkColorScheme")
         defaults.set(fontSize, forKey: "fontSize")
         defaults.set(uiFontSize, forKey: "uiFontSize")
         defaults.set(terminalFontSize, forKey: "terminalFontSize")
@@ -328,6 +342,8 @@ final class Settings {
         defaults.set(authorAvatars.rawValue, forKey: "authorAvatars")
         defaults.set(logDetailsHeight, forKey: "logDetailsHeight")
         defaults.set(logMessageHeight, forKey: "logMessageHeight")  // nil removes the key
+        defaults.set(branchFavorites, forKey: "branchFavorites")
+        if let terminalTabs { defaults.set(terminalTabs.map(\.plist), forKey: "terminalTabs") }
         defaults.set(gitGraphMaximized, forKey: "gitGraphMaximized")
         defaults.set(gitGraphBranchesWidth, forKey: "gitGraphBranchesWidth")  // nil removes the key
         defaults.set(gitGraphDetails, forKey: "gitGraphDetails")
@@ -337,6 +353,7 @@ final class Settings {
         defaults.set(editor?.command, forKey: "editorCommand")
         defaults.set(aiCommand, forKey: "aiCommand")  // nil removes the key
         defaults.set(networkProxy, forKey: "networkProxy")
+        defaults.set(terminalShell, forKey: "terminalShell")
         // Not the language: it is written when chosen, so that quitting never puts back a stale one over a
         // choice made since in System Settings.
     }
@@ -398,13 +415,32 @@ final class Settings {
         }
     }
 
-    /// Picks a colour scheme by its key and redraws with it: SwiftUI views follow by themselves, AppKit views that keep
-    /// colours of their own hear `difSchemeChanged`. A theme file is read again even when it is the one in use.
-    func chooseScheme(_ key: String) {
-        if key != scheme {
-            scheme = key
-            save()
-        }
-        ThemeLibrary.shared.use(key)
+    /// Omitting the side keeps the debug command that sets both at once.
+    func chooseScheme(_ key: String, dark: Bool? = nil) {
+        if dark != true { lightScheme = key }
+        if dark != false { darkScheme = key }
+        save()
+        ThemeLibrary.shared.use(lightScheme, dark: darkScheme)
     }
+}
+
+/// A terminal tab to open again when DiffCode starts (#88): the project it belongs to (its key; empty for a tab of the
+/// home folder), the folder it was opened in, and whether it was the one last used there.
+struct SavedTerminalTab: Equatable {
+    var project: String
+    var directory: String
+    var active: Bool
+
+    init(project: String, directory: String, active: Bool) {
+        self.project = project
+        self.directory = directory
+        self.active = active
+    }
+
+    init?(plist: [String: Any]) {
+        guard let project = plist["project"] as? String, let directory = plist["directory"] as? String else { return nil }
+        self.init(project: project, directory: directory, active: plist["active"] as? Bool ?? false)
+    }
+
+    var plist: [String: Any] { ["project": project, "directory": directory, "active": active] }
 }

@@ -74,6 +74,8 @@ pub struct LogRange {
     pub exclude_title: String,
     /// Which side of the comparison this is: its newer side (HEAD, or the later commit) or the side compared with.
     pub newer_side: bool,
+    /// Said over the list in place of "Commits only on …": what a push sends (#96).
+    pub heading: Option<String>,
 }
 
 impl LogRange {
@@ -196,6 +198,9 @@ pub struct Project {
     /// A file opened by its path (from the tree or a search) rather than picked in the Changes or Log list.
     /// The viewer keeps following it: a diff while it has local changes, the plain file otherwise.
     pub browsed_path: Option<String>,
+    /// The file on screen was closed with the × in the viewer's header (#87), on this tab: the viewer shows nothing,
+    /// rather than the list's first file, until a file is picked again (see `viewer_stays_closed`).
+    pub viewer_closed: Option<ProjectTab>,
 
     // Files.
     pub tree_selected_id: Option<String>,
@@ -227,6 +232,8 @@ pub struct Project {
     pub me: Option<git::LogAuthor>,
     /// What `log_authors` was read for: the Log's scope at a HEAD.
     log_authors_key: Option<String>,
+    /// The Log's commits as a graph (#94), and what they were when it was worked out.
+    log_graph: Option<(u64, std::sync::Arc<Vec<history::GraphRow>>)>,
     pub has_more_commits: bool,
     pub is_loading_log: bool,
     pub selected_commit_id: Option<String>,
@@ -337,6 +344,7 @@ impl Project {
             conflict_base: ConflictBase::Head,
             prefilled_message: None,
             browsed_path: None,
+            viewer_closed: None,
             tree_selected_id: None,
             tree_expanded: HashSet::new(),
             tree_filter: Default::default(),
@@ -355,6 +363,7 @@ impl Project {
             log_authors: Vec::new(),
             me: None,
             log_authors_key: None,
+            log_graph: None,
             has_more_commits: true,
             is_loading_log: false,
             selected_commit_id: None,
@@ -466,6 +475,18 @@ impl Project {
         }
     }
 
+    /// Whether the viewer is still closed (#87): nothing has been picked since, on the tab it was closed on. Picking a
+    /// file anywhere, in a list, the tree or a search, or going to the other tab, ends it.
+    pub fn viewer_stays_closed(&self) -> bool {
+        self.viewer_closed == Some(self.tab)
+            && self.browsed_path.is_none()
+            && match self.tab {
+                ProjectTab::Changes if self.comparison.is_some() => self.compare_selected_id.is_none(),
+                ProjectTab::Changes => self.selected_change_id.is_none(),
+                ProjectTab::Log => self.selected_commit_file_id.is_none(),
+            }
+    }
+
     // MARK: Commit ticks
 
     /// Whether `change` goes into the next commit: in the staging-area mode, whether it is staged.
@@ -493,7 +514,13 @@ impl Project {
     }
 
     /// Ticks or unticks whole files: lines picked in them before are forgotten.
-    pub fn set_included(&mut self, included: bool, changes: &[FileChange]) {
+    ///
+    /// Returns the files whose tick is git's too, for `App::set_tracked`: ticking an unversioned file adds it to git, so
+    /// it moves up among the changes; unticking a new file takes it out of git again. The tick shows at once and holds
+    /// until the lists are read again; it is let go of there, once the file's state says the same.
+    #[must_use = "the files to add to git, or to take out of it"]
+    pub fn set_included(&mut self, included: bool, changes: &[FileChange]) -> Vec<FileChange> {
+        let mut tracking = Vec::new();
         for change in changes {
             let standard = change.kind != ChangeKind::Untracked;
             if included == standard {
@@ -502,7 +529,12 @@ impl Project {
                 self.commit_overrides.insert(change.path.clone(), included);
             }
             self.excluded_lines.remove(&change.path);
+            let wanted = if included { ChangeKind::Untracked } else { ChangeKind::Added };
+            if change.kind == wanted {
+                tracking.push(change.clone());
+            }
         }
+        tracking
     }
 
     /// What the Log lists: a comparison's one side (#37), every branch, the branches picked (#73), or HEAD.
@@ -653,9 +685,13 @@ impl Project {
                             }
                         }
                         // Ticks of files that are no longer changed mean nothing, and must not come back if the file
-                        // changes again.
+                        // changes again. A tick that is what the file's state says anyway (a file just added to git)
+                        // is let go of, so it does not hold the file ticked once its state changes again (an addition
+                        // taken back with Ctrl+Z).
                         let paths: HashSet<&str> = fresh.changes.iter().map(|c| c.path.as_str()).collect();
-                        p.commit_overrides.retain(|k, _| paths.contains(k.as_str()));
+                        let standard: HashMap<&str, bool> =
+                            fresh.changes.iter().map(|c| (c.path.as_str(), c.kind != ChangeKind::Untracked)).collect();
+                        p.commit_overrides.retain(|k, v| standard.get(k.as_str()).is_some_and(|s| s != v));
                         p.excluded_lines.retain(|k, _| paths.contains(k.as_str()));
                         if fresh != p.status {
                             // Unwatched, a different status is the only sign that files came or went, or that HEAD
@@ -817,6 +853,30 @@ impl Project {
     }
 
     /// Reads who wrote what the Log lists, for its author menu (#58), unless that is known for this scope and HEAD.
+    /// The lines between the Log's commits (#94), one row for each; None while the Log lists only what a search, an
+    /// author or a file's history picks, whose commits do not join up. Worked out again only when the commits, or the
+    /// labels on them, change.
+    pub fn log_graph(&mut self) -> Option<std::sync::Arc<Vec<history::GraphRow>>> {
+        if self.history.is_some() || self.log_author.is_some() || !self.log_query.text.trim().is_empty() || self.commits.is_empty() {
+            return None;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for c in &self.commits {
+            c.hash.hash(&mut hasher);
+            c.refs.hash(&mut hasher);
+        }
+        let key = hasher.finish();
+        if let Some((k, rows)) = &self.log_graph {
+            if *k == key {
+                return Some(rows.clone());
+            }
+        }
+        let rows = std::sync::Arc::new(history::graph_layout(self.commits.clone()));
+        self.log_graph = Some((key, rows.clone()));
+        Some(rows)
+    }
+
     pub fn load_log_authors(&mut self) {
         let scope = self.log_scope();
         let key = format!("{}@{}", scope.join(" "), self.status.head_oid.as_deref().unwrap_or("-"));
@@ -1325,4 +1385,65 @@ pub fn short_ref_name(r: &str) -> String {
         }
     }
     r.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn commit(hash: &str, parents: &[&str], refs: &[&str]) -> Commit {
+        Commit {
+            hash: hash.into(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            author: "Test Author".into(),
+            email: "test@example.com".into(),
+            date: 0,
+            refs: refs.iter().map(|r| r.to_string()).collect(),
+            subject: hash.into(),
+            body: String::new(),
+        }
+    }
+
+    /// A merge of a side branch: c merges b into a.
+    fn merged() -> Vec<Commit> {
+        vec![commit("c", &["a", "b"], &["HEAD -> refs/heads/main"]), commit("b", &["r"], &[]), commit("a", &["r"], &[]), commit("r", &[], &[])]
+    }
+
+    #[test]
+    fn each_commit_has_its_row_in_the_log_graph() {
+        let mut p = Project::new(1, PathBuf::from("/tmp/app"));
+        p.commits = merged();
+        let graph = p.log_graph().expect("a graph");
+        assert_eq!(graph.len(), 4);
+        assert_eq!(graph.iter().map(|r| r.width).max(), Some(2));
+        assert_eq!(graph[1].column, 1, "the side branch in a lane of its own");
+        assert_eq!(graph[2].column, 0);
+    }
+
+    #[test]
+    fn only_commits_that_join_up_have_lines() {
+        let mut p = Project::new(1, PathBuf::from("/tmp/app"));
+        p.commits = merged();
+        p.log_query.set_text("menu");
+        assert!(p.log_graph().is_none(), "a search");
+        p.log_query.set_text("  ");
+        assert!(p.log_graph().is_some());
+        p.log_author = Some(git::LogAuthor { name: "Test Author".into(), email: "test@example.com".into(), commits: 4 });
+        assert!(p.log_graph().is_none(), "one author's");
+        p.log_author = None;
+        p.commits.clear();
+        assert!(p.log_graph().is_none());
+    }
+
+    /// Worked out again when the commits change, or the labels on them.
+    #[test]
+    fn a_new_commit_is_drawn() {
+        let mut p = Project::new(1, PathBuf::from("/tmp/app"));
+        p.commits = merged();
+        assert_eq!(p.log_graph().unwrap().len(), 4);
+        p.commits.insert(0, commit("d", &["c"], &[]));
+        assert_eq!(p.log_graph().unwrap()[0].commit.hash, "d");
+        p.commits[0].refs = vec!["HEAD -> refs/heads/main".into()];
+        assert_eq!(p.log_graph().unwrap()[0].commit.refs, ["HEAD -> refs/heads/main"]);
+    }
 }
